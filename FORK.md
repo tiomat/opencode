@@ -39,6 +39,11 @@ Fork-local features stay on the fork: no upstream PRs for them. Upstream-worthy 
   file in `$OPENCODE_FILE_APP` (default `Zed`), resolving relative paths against the session
   directory; the system handler is the fallback for formats the app cannot open. `OPENCODE_FILE_APP=`
   (empty) always uses the system handler. Commit `feat(tui): open local file links from the transcript`.
+- **Warming → idle compaction.** Present, unarchived root sessions with at least 100k prompt tokens
+  warm their provider cache for the configured window (60 minutes on this machine), then compact
+  immediately while the cache is still warm. Returning user input cancels the handoff. The
+  `idle_compaction` flag and explicit model `cache.ttl` are required; `compaction.idle.min_tokens`
+  controls the floor. Design: `specs/v2/idle-compaction.md`. Commit `feat(core): hand off warming to idle compaction`.
 
 ## Build and service
 

@@ -1,6 +1,6 @@
 # Idle Session Compaction
 
-Status: **Draft** (revised after independent review).
+Status: **Implemented in `vp/local`**.
 
 ## Decision
 
