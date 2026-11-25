@@ -117,11 +117,13 @@ otherwise OpenCode skips warming and logs a warning.
 
 ## Timing
 
-Warming starts after a non-warming model request in a top-level session.
-Subagent sessions are not warmed. Each interval counts from when the latest
-request or warming request was sent, not from when its response finished,
-because a provider's cache lifetime starts when the request reaches it. A
-warming request does not extend the active window.
+Warming starts after a non-warming model request in a top-level session whose
+prompt context is at least `compaction.idle.min_tokens` (100,000 tokens by
+default). Smaller sessions are not warmed. Subagent and archived sessions are
+not warmed, and archiving a session stops its warming loop. Each interval
+counts from when the latest request or warming request was sent, not from when
+its response finished, because a provider's cache lifetime starts when the
+request reaches it. A warming request does not extend the active window.
 
 ```text
 00:00  normal model request sent
@@ -155,6 +157,14 @@ normal request.
 00:04:30  response finishes; warming request
 00:08:30  warming request
 ```
+
+## Idle compaction handoff
+
+With `idle_compaction` enabled and an explicit model `cache.ttl`, the end of the
+warming window hands the still-warm session to idle compaction. OpenCode queues
+the compaction immediately, provided the session is still open, unarchived and
+above the same 100,000-token floor. A returning user cancels the handoff. This
+keeps the return inexpensive without leaving a large idle session uncompacted.
 
 ## Requests
 

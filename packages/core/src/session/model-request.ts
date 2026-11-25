@@ -297,6 +297,7 @@ export const layer = Layer.effect(
           model: model.ref,
           system: input.system,
           messages: input.messages,
+          inputTokens: input.inputTokens,
           options:
             kind === "primary"
               ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }

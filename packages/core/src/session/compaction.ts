@@ -57,6 +57,8 @@ export type Editor = {
 /** A prompt's size: `measured` is what the provider reported at the latest response, `estimated` is the text since. */
 export type Estimate = { readonly measured: number; readonly estimated: number }
 
+export const DEFAULT_IDLE_MIN_TOKENS = 100_000
+
 export type Trigger =
   /** `overflow`: the provider just rejected this context as too long. `estimate` is `estimatePrompt(context)`. */
   | { readonly reason: "auto" | "overflow"; readonly context: SessionContext.Loaded; readonly estimate?: Estimate }
@@ -266,7 +268,7 @@ export const layer = Layer.effect(
 
     const state = State.create<Settings, Editor>({
       name: "session-compaction",
-      initial: () => ({ auto: true, keep: 15_000, background: true, idleMinTokens: 100_000 }),
+      initial: () => ({ auto: true, keep: 15_000, background: true, idleMinTokens: DEFAULT_IDLE_MIN_TOKENS }),
       editor: (settings) => ({
         configure: (update) => {
           Object.assign(settings, update)
@@ -1232,7 +1234,7 @@ const fitOutput = (request: LLMRequest, limit: SessionContext.Loaded["model"]["l
   return { ...request, maxTokens }
 }
 
-const estimateRequest = (request: Pick<LLMRequest, "system" | "tools" | "messages">) =>
+export const estimateRequest = (request: Pick<LLMRequest, "system" | "tools" | "messages">) =>
   request.system.reduce((sum, part) => sum + Token.estimate(part.text), 0) +
   request.tools.reduce((sum, tool) => sum + estimateTool(tool), 0) +
   request.messages.reduce((sum, message) => sum + estimateMessage(message), 0)

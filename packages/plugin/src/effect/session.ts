@@ -34,6 +34,8 @@ export interface SessionRequest {
    */
   system: Array<SystemPart>
   messages: Array<SessionRequestMessage>
+  /** Measured provider prompt size plus the estimated unmeasured tail, when the caller has it. */
+  readonly inputTokens?: { readonly measured: number; readonly estimated: number }
   options: SessionRequestOptions
 }
 

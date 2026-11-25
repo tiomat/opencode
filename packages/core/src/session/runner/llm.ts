@@ -105,6 +105,7 @@ const layer = Layer.effect(
           settings: compaction.settings(),
           now: yield* Clock.currentTimeMillis,
           warming: Boolean(warming),
+          handoff: item.payload.handoff,
         }) !== undefined
       )
     })
