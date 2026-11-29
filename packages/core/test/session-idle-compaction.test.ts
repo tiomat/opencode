@@ -31,7 +31,7 @@ import { WarmingPlugin } from "@opencode/core/plugin/warming"
 import { Agent } from "@opencode/core/agent"
 import { Provider } from "@opencode/schema/provider"
 import { Model } from "@opencode/schema/model"
-import { DateTime, Effect, Layer, LayerMap, Schema } from "effect"
+import { DateTime, Effect, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { eq } from "drizzle-orm"
 import { drain } from "./lib/clock"
@@ -84,7 +84,7 @@ const context = Layer.mock(SessionContext.Service)({
 })
 const locations = Layer.effect(
   LocationServiceMap.Service,
-  LayerMap.make(
+  LocationServiceMap.make(
     () =>
       // The scheduler only resolves the model and reads compaction settings from a Location.
       // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
