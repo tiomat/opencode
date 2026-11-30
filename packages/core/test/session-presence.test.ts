@@ -18,6 +18,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import { globalProjectNode } from "./lib/project"
 
 const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
@@ -25,7 +26,7 @@ const locations = Layer.effect(
   LocationServiceMap.Service,
   // Presence tests never drain a Location; only Session.create's canonicalization runs.
   // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-  LocationServiceMap.make(() => Layer.empty as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>),
+  makeLocationServiceMap(() => Layer.empty as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>),
 )
 const it = testEffect(
   AppNodeBuilder.build(

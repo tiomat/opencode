@@ -35,6 +35,7 @@ import { DateTime, Effect, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { eq } from "drizzle-orm"
 import { drain } from "./lib/clock"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
 
@@ -84,7 +85,7 @@ const context = Layer.mock(SessionContext.Service)({
 })
 const locations = Layer.effect(
   LocationServiceMap.Service,
-  LocationServiceMap.make(
+  makeLocationServiceMap(
     () =>
       // The scheduler only resolves the model and reads compaction settings from a Location.
       // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion

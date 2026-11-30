@@ -60,6 +60,7 @@ import { ServerAuth } from "./auth"
 import { SpaceStore } from "./space-store"
 import { CorsConfig } from "./cors"
 import { handlers } from "./handlers"
+import { MachinesFlag } from "./handlers/machine"
 import { authorizationLayer } from "./middleware/authorization"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
@@ -116,6 +117,7 @@ const applicationServiceNodes = [
   Workspace.node,
   // The machine list: where a carrier hands over the workers dialing in from other computers.
   Machines.node,
+  MachinesFlag.node,
   // The home's key, which the link's handshake signs with.
   Identity.node,
   FileWatch.node,

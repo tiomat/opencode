@@ -1,8 +1,9 @@
 import { Schema } from "effect"
 import { ascending } from "./identifier.js"
-import { startingWith, statics } from "./schema.js"
+import { statics } from "./schema.js"
 
-export const WorkspaceID = startingWith("wrk").pipe(
+// Якорный паттерн upstream уже full-match-safe (форк-фикс constrained decoding сохранён).
+export const WorkspaceID = Schema.String.check(Schema.isPattern(/^wrk_[A-Za-z0-9_-]+$/u)).pipe(
   Schema.brand("Workspace.ID"),
   Schema.annotate({ identifier: "Workspace.ID" }),
   statics((schema) => {
