@@ -37,6 +37,9 @@ const clientID = "opencode-cli"
 const methodID = Integration.MethodID.make("device")
 const pollInterval = Duration.minutes(5)
 const pollJitter = Duration.minutes(1)
+const opencodeGo = Provider.ID.make("opencode-go")
+// Reused so an unchanged empty selection keeps snapshot equality across polls.
+const noDisabledModels: ReadonlySet<string> = new Set()
 const Device = Schema.Struct({
   device_code: Schema.String,
   user_code: Schema.String,
@@ -210,7 +213,15 @@ export const OpencodePlugin = define<
       remote: ConsoleConfig | undefined
       connection: ActiveConnection
       organization: string | undefined
-    } = { remote: undefined, connection: undefined, organization: undefined }
+      // Models a Go key's workspace disabled in Console. Go connections have no Console document of their own, so
+      // this is the only place its model selection reaches the catalog.
+      go: { connection: ActiveConnection; disabled: ReadonlySet<string> }
+    } = {
+      remote: undefined,
+      connection: undefined,
+      organization: undefined,
+      go: { connection: undefined, disabled: noDisabledModels },
+    }
     let instructions: InstructionDiscovery.File[] = []
     // Tagged with the account and workspace they were downloaded for, so a switch hides them right away.
     let consoleSkills: { owner: string; items: ConsoleSkill[] } = { owner: "", items: [] }
@@ -225,11 +236,53 @@ export const OpencodePlugin = define<
     const artifacts = yield* OpencodeArtifacts.make(ctx, http)
 
     // Every project signed in to the same workspace shares one fetch, reused while it is younger than `maxAge`.
+    // A Go key connects through its own integration, so its Console config is read separately from the account's.
+    const loadGo = Effect.fn("OpencodePlugin.loadGo")(function* (
+      maxAge: Duration.Input,
+    ): Effect.fn.Return<{ connection: ActiveConnection; disabled: ReadonlySet<string> }> {
+      const connection = yield* ctx.integration.connection.active("opencode-go")
+      if (!connection) return { connection, disabled: noDisabledModels }
+      const credential = yield* ctx.integration.connection
+        .resolve(connection)
+        .pipe(Effect.orElseSucceed(() => undefined))
+      if (!credential || credential.type === "external") return { connection, disabled: noDisabledModels }
+      return yield* cache
+        .get({
+          key: `opencode-go-console:${workspaceKey(connection, credential)}`,
+          interval: maxAge,
+          load: fetchConfig(http, credential).pipe(
+            Effect.map(
+              (remote) =>
+                new Set(
+                  Object.entries(remote?.providers?.[opencodeGo]?.models ?? {}).flatMap(([id, model]) =>
+                    model.disabled ? [id] : [],
+                  ),
+                ),
+            ),
+          ),
+        })
+        .pipe(
+          Effect.map((disabled) => ({ connection, disabled })),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("failed to load OpenCode Go model selection", { cause }).pipe(
+              Effect.as({
+                connection,
+                // Keep the last selection only for the same workspace; another account does not inherit it.
+                disabled:
+                  IntegrationConnection.key(connection) === IntegrationConnection.key(snapshot.go.connection)
+                    ? snapshot.go.disabled
+                    : noDisabledModels,
+              }),
+            ),
+          ),
+        )
+    })
     const load = Effect.fn("OpencodePlugin.load")(function* (maxAge: Duration.Input = pollInterval) {
+      const go = yield* loadGo(maxAge)
       const connection = yield* ctx.integration.connection.active("opencode")
       if (!connection) {
         reported = undefined
-        return { remote: undefined, connection, organization: undefined }
+        return { remote: undefined, connection, organization: undefined, go }
       }
       const status = (status: IntegrationConnection.Status | undefined) => {
         reported = status
@@ -305,6 +358,7 @@ export const OpencodePlugin = define<
               : { remote: undefined, connection, organization: undefined }
           }),
         ),
+        Effect.map((state) => ({ ...state, go })),
       )
     })
     // The Console document as config layered it. Its providers apply at this plugin's position in the provider chain,
@@ -502,6 +556,16 @@ export const OpencodePlugin = define<
         })
       }
     })
+    // A Go key's Console config disables the models the workspace left off, so the picker offers only enabled ones.
+    yield* ctx.model.transform((models) => {
+      if (snapshot.go.disabled.size === 0) return
+      for (const model of models.list(opencodeGo)) {
+        if (!snapshot.go.disabled.has(model.id)) continue
+        models.update(opencodeGo, model.id, (draft) => {
+          draft.enabled = false
+        })
+      }
+    })
     // The Console's config selects its provider only when the workspace enabled hosted search and the member's policy
     // allows it; otherwise its searches fail, so the provider is offered only then. The selection still merges as
     // config, where the user's own choice wins.
@@ -575,7 +639,7 @@ export const OpencodePlugin = define<
       return Duration.millis(Duration.toMillis(pollInterval) + jitter)
     })
     const poll = Effect.fnUntraced(function* () {
-      if (!snapshot.connection) return yield* FiberHandle.clear(polling)
+      if (!snapshot.connection && !snapshot.go.connection) return yield* FiberHandle.clear(polling)
       yield* FiberHandle.run(
         polling,
         nextPoll.pipe(Effect.flatMap(Effect.sleep), Effect.andThen(check()), Effect.forever),
@@ -583,6 +647,7 @@ export const OpencodePlugin = define<
       )
     })
     yield* ProviderRefresh.onSwitch("opencode", refresh().pipe(Effect.andThen(poll())))
+    yield* ProviderRefresh.onSwitch("opencode-go", refresh().pipe(Effect.andThen(poll())))
     yield* poll()
   }),
 })
