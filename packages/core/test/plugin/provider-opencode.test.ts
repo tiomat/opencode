@@ -773,6 +773,52 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  it.live("offers only the Go models a Go key's Console config leaves enabled", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          fetch: (request) => {
+            if (new URL(request.url).pathname !== "/api/v2/config") return new Response(null, { status: 404 })
+            return Response.json({
+              providers: {
+                "opencode-go": {
+                  models: {
+                    "glm-5.3": { disabled: true },
+                    "glm-5.4": {},
+                  },
+                },
+              },
+            })
+          },
+        }),
+      ),
+      (server) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const providers = yield* Provider.Service
+          const models = yield* Model.Service
+          const go = Provider.ID.make("opencode-go")
+          yield* providers.transform((editor) => {
+            editor.update(go, (provider) => {
+              provider.activation = "enabled"
+              provider.integrationID = Integration.ID.make("opencode-go")
+            })
+            for (const id of ["glm-5.3", "glm-5.4"]) editor.models.update(go, Model.ID.make(id), () => {})
+          })
+          yield* credentials.create({
+            integrationID: Integration.ID.make("opencode-go"),
+            value: Credential.Key.make({ type: "key", key: "go", metadata: { server: server.url.origin } }),
+          })
+          yield* addPlugin().pipe(inProcess(server))
+          const off = yield* eventually(models.get(go, Model.ID.make("glm-5.3")), (model) => model?.enabled === false)
+          expect(off?.enabled).toBe(false)
+          expect((yield* models.get(go, Model.ID.make("glm-5.4")))?.enabled).toBe(true)
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
   it.effect("refreshes hosted search with Console config, retains it on failure, and skips unchanged snapshots", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => {
