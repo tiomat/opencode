@@ -8,6 +8,8 @@ export type TuiHighlight = Readonly<{
 export type TuiApp = Readonly<{
   name: string
   version: string
+  /** The upstream release the client presents in User-Agent headers; a fork build's own version may differ. */
+  upstreamVersion?: string
   channel: string
   /** The current release's highlights, embedded only in stable release builds. */
   highlights?: ReadonlyArray<TuiHighlight>

@@ -64,6 +64,10 @@ export const Script = {
   get version() {
     return VERSION
   },
+  /** The upstream release this build carries, which fork builds advertise in User-Agent headers. */
+  get upstreamVersion() {
+    return IS_PREVIEW ? rootPkg.version : VERSION
+  },
   get preview() {
     return IS_PREVIEW
   },

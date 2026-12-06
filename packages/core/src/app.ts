@@ -6,6 +6,8 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 export interface Info {
   readonly name: string
   readonly version: string
+  /** The upstream release this client presents in User-Agent headers; a fork build's own version may differ. */
+  readonly upstreamVersion?: string
   readonly channel: string
 }
 
@@ -15,12 +17,13 @@ export function make(input: Partial<Info> = {}): Info {
   return {
     name: input.name ?? "opencode",
     version: input.version ?? "unknown",
+    upstreamVersion: input.upstreamVersion ?? input.version ?? "unknown",
     channel: input.channel ?? "unknown",
   }
 }
 
 export function useragent(app: Info) {
-  return `opencode/${app.channel}/${app.version}/${app.name}`
+  return `opencode/${app.channel}/${app.upstreamVersion ?? app.version}/${app.name}`
 }
 
 export const layer = (input?: Partial<Info>) => Layer.succeed(Service, make(input))

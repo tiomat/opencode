@@ -10,6 +10,7 @@ export const AppOptions = Schema.Struct({
     Schema.Struct({
       name: Schema.optional(Schema.String),
       version: Schema.optional(Schema.String),
+      upstreamVersion: Schema.optional(Schema.String),
       channel: Schema.optional(Schema.String),
     }),
   ),
