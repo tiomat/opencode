@@ -33,8 +33,8 @@ export type Outcome = Data.TaggedEnum<{
     readonly error: SessionError.Error
     readonly decision: SessionRunnerRetry.Decision
     readonly freshAssistant?: boolean
-    /** The attempt produced text before the stream was cut, so the retry continues that answer. */
-    readonly continuation?: boolean
+    /** The attempt produced text or reasoning before the stream was cut, so the retry continues that output. */
+    readonly continuation?: "text" | "reasoning"
   }
   RecoverFull: {}
   Compacted: {}
@@ -327,7 +327,14 @@ export const make = Effect.gen(function* () {
             error: llmError,
             decision: retry,
             freshAssistant: true,
-            continuation: recorded.textStarted && llmFailure !== undefined && isReadCut(llmFailure),
+            continuation:
+              llmFailure !== undefined && isReadCut(llmFailure)
+                ? recorded.textStarted
+                  ? "text"
+                  : recorded.reasoningStarted && recorded.reasoningReplayable && !recorded.toolInputStarted
+                    ? "reasoning"
+                    : undefined
+                : undefined,
           })
 
         if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)

@@ -16,6 +16,7 @@ import { SessionMessage } from "../message.js"
 import { SessionCompactionBackground } from "../compaction-background.js"
 import { SessionCompactionSubagents } from "../compaction-subagents.js"
 import { SessionHistory } from "../history.js"
+import { SessionReasoning } from "./reasoning.js"
 import { SessionRecentText } from "../recent-text.js"
 import type { FileAttachment } from "@opencode/schema/prompt"
 
@@ -148,20 +149,20 @@ const ranTool = (item: SessionMessage.AssistantContent) =>
 const assistant = (message: SessionMessage.Assistant, model: Model.Ref, providerMetadataKey: string) => {
   const sameProvider = message.model.providerID === model.providerID
   const sameModel = sameProvider && message.model.id === model.id
-  // A stream cut by a transport failure is retried with what it already showed: visible text and settled calls,
-  // while a call the cut interrupted is dropped so the retried request never ends on an incomplete call. Keeping the
-  // text lets the retry continue a long answer cut mid-sentence instead of rewriting it from the start.
+  // A stream cut by a transport failure is retried with what it already showed: visible text, reasoning, and settled
+  // calls, while a call the cut interrupted is dropped so the retried request never ends on an incomplete call. That
+  // lets the retry continue a long answer or its reasoning instead of rewriting both from the start.
+  const transportCut = message.error?.type === "provider.transport"
+  const unsettledTool = message.content.findLastIndex(
+    (item) => item.type === "tool" && item.state.status !== "completed" && item.state.status !== "error",
+  )
   const kept =
     message.error === undefined || message.error.type === "aborted"
       ? message.content
-      : message.error.type === "provider.transport"
-        ? message.content.slice(
-            0,
-            message.content.findLastIndex(
-              (item) =>
-                item.type === "text" || (item.type === "tool" && (ranTool(item) || item.state.status === "error")),
-            ) + 1,
-          )
+      : transportCut
+        ? unsettledTool === -1
+          ? message.content
+          : message.content.slice(0, unsettledTool)
         : message.content.slice(
             0,
             message.content.findLastIndex(
@@ -169,8 +170,9 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
             ) + 1,
           )
   // A stream cut by Esc, a crash or a failure may end mid-block, so its last block's provider state is not
-  // replayed, and reasoning is only replayed once the model moved on to output. Calls it cut off before
-  // they ran are dropped; input errors stay so the model can reissue the call.
+  // replayed, and reasoning is only replayed once the model moved on to output. A transport cut is the exception:
+  // its partial reasoning is what the retry continues. Calls it cut off before they ran are dropped; input errors
+  // stay so the model can reissue the call.
   const cut = message.error !== undefined || message.finish === undefined
   const tail = cut ? message.content.at(-1) : undefined
   const items = cut
@@ -196,7 +198,8 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
         cut &&
         !items
           .slice(index + 1)
-          .some((after) => after.type === "tool" || (after.type === "text" && after.text.trim() !== ""))
+          .some((after) => after.type === "tool" || (after.type === "text" && after.text.trim() !== "")) &&
+        (!transportCut || !SessionReasoning.replayableCut(item.native))
       )
         return []
       return sameModel

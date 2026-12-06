@@ -64,6 +64,8 @@ describe("toLLMMessages", () => {
         time: { created },
       })
     const text = (value: string) => SessionMessage.AssistantText.make({ type: "text", text: value })
+    const reasoning = (value: string) =>
+      SessionMessage.AssistantReasoning.make({ type: "reasoning", text: value, time: { created } })
     const streaming = SessionMessage.AssistantTool.make({
       type: "tool",
       id: "call_cut",
@@ -80,6 +82,21 @@ describe("toLLMMessages", () => {
       { role: "assistant", content: [{ type: "text", text: "Partial answer" }] },
     ])
     expect(toLLMMessages([cut([streaming])], model)).toEqual([])
+    // Reasoning cut before any text is what the retry continues, not something to throw away.
+    expect(toLLMMessages([cut([reasoning("Plan the answer.")])], model)).toMatchObject([
+      { role: "assistant", content: [{ type: "reasoning", text: "Plan the answer." }] },
+    ])
+    expect(toLLMMessages([cut([reasoning("Plan the answer."), streaming])], model)).toMatchObject([
+      { role: "assistant", content: [{ type: "reasoning", text: "Plan the answer." }] },
+    ])
+    // Encrypted reasoning only becomes replayable with its end event, so a cut block is still dropped.
+    const encrypted = SessionMessage.AssistantReasoning.make({
+      type: "reasoning",
+      text: "",
+      native: { itemId: "rs_cut", reasoningEncryptedContent: "state" },
+      time: { created },
+    })
+    expect(toLLMMessages([cut([encrypted])], model)).toEqual([])
   })
 
   test("omits empty assistant turns", () => {

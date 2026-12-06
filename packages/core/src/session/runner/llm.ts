@@ -51,6 +51,11 @@ const CONTINUE_AFTER_OUTPUT_LIMIT =
 const CONTINUE_AFTER_STREAM_CUT =
   "The previous response was cut off by a dropped connection before it finished. Continue from the exact point where the visible answer stopped. Do not repeat or summarize what is already written; end with complete sentences and code blocks."
 
+// The same cut can land while the model is still reasoning and has shown no text yet. Keep that reasoning in context
+// and ask the model to finish it followed by the answer, rather than thinking the same thing over from the start.
+const CONTINUE_AFTER_REASONING_CUT =
+  "The previous response was cut off by a dropped connection while you were still reasoning. Continue that reasoning from the exact point where it stopped, then give the answer. Do not start over or re-explain the request."
+
 type DrainInput = Parameters<Interface["drain"]>[0]
 
 const layer = Layer.effect(
@@ -421,7 +426,7 @@ const layer = Layer.effect(
             if (outcome.continuation)
               yield* bus.publish(SessionEvent.Synthetic, {
                 sessionID,
-                text: CONTINUE_AFTER_STREAM_CUT,
+                text: outcome.continuation === "text" ? CONTINUE_AFTER_STREAM_CUT : CONTINUE_AFTER_REASONING_CUT,
                 description: "Continuing after a dropped connection",
               })
             if (outcome.freshAssistant) assistantMessageID = SessionMessage.ID.create()

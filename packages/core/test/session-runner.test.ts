@@ -6456,6 +6456,41 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
+  scenario("continues a stream cut during reasoning instead of thinking again", function* (s) {
+    const prompt = "Think carefully, then answer"
+    yield* s.admit(prompt)
+    yield* s.llm.push(
+      TestLLM.failAfter(
+        streamDisconnected(),
+        LLMEvent.stepStart({ index: 0 }),
+        LLMEvent.reasoningStart({ id: "cut-reasoning" }),
+        LLMEvent.reasoningDelta({ id: "cut-reasoning", text: "Plan the answer." }),
+      ),
+    )
+    yield* s.llm.push(TestLLM.text("Answer.", "answer"))
+
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Queue.take(scheduled)
+    yield* TestClock.adjust("3 seconds")
+    yield* Fiber.join(run)
+
+    expect(s.requests).toHaveLength(2)
+    const messages = s.requests[1]?.messages ?? []
+    expect(messages.at(-2)).toMatchObject({ role: "assistant", content: [Expected.reasoning("Plan the answer.")] })
+    const last = messages.at(-1)
+    expect(last?.role).toBe("user")
+    expect(
+      last?.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
+    ).toContain("while you were still reasoning")
+    expect(yield* s.context).toMatchObject([
+      Expected.user(prompt),
+      Expected.assistant({ finish: "error" }, [Expected.reasoning("Plan the answer.")]),
+      { type: "synthetic", description: "Continuing after a dropped connection" },
+      Expected.assistant({ finish: "stop" }, [Expected.text("Answer.")]),
+    ])
+  })
+
   for (const failure of [providerUnavailable, websocketDisconnected]) {
     scenario(`bounds jittered exponential backoff before output for ${failure.name}`, function* (s) {
       yield* s.admit("Retry transport")

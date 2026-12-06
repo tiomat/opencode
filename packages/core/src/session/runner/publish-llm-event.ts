@@ -16,6 +16,7 @@ import { Money } from "@opencode/schema/money"
 import { contentFilterError } from "../to-session-error.js"
 import type { Tool } from "../../tool.js"
 import { LiveToolMetadata } from "./live-tool-metadata.js"
+import { SessionReasoning } from "./reasoning.js"
 import { stringify } from "../../tool/runtime.js"
 
 type Input = {
@@ -71,6 +72,12 @@ export interface StepRecord {
   readonly outputStarted: boolean
   /** The model produced text this attempt, so a stream cut left an answer a retry can continue. */
   readonly textStarted: boolean
+  /** The model produced reasoning this attempt, so a stream cut left thinking a retry can continue. */
+  readonly reasoningStarted: boolean
+  /** The latest reasoning block can be replayed without its end event; see {@link SessionReasoning.replayableCut}. */
+  readonly reasoningReplayable: boolean
+  /** The model started a tool call this attempt; a cut there is retried without a continuation nudge. */
+  readonly toolInputStarted: boolean
   readonly providerFailed: boolean
   /** The step's recorded assistant failure, if any. */
   readonly failure?: SessionError.Error
@@ -127,6 +134,9 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   let providerFailed = false
   let outputStarted = false
   let textStarted = false
+  let reasoningStarted = false
+  let reasoningReplayable = true
+  let toolInputStarted = false
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
@@ -459,6 +469,8 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         return
       case "reasoning-start":
         outputStarted = true
+        reasoningStarted = true
+        reasoningReplayable = SessionReasoning.replayableCut(native(event.providerMetadata))
         const startedReasoningOrdinal = yield* reasoning.start(event.id, native(event.providerMetadata))
         yield* publishPendingDeltas()
         yield* bus.publish(SessionEvent.Reasoning.Started, {
@@ -469,6 +481,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         })
         return
       case "reasoning-delta":
+        if (!SessionReasoning.replayableCut(native(event.providerMetadata))) reasoningReplayable = false
         yield* reasoning.append(event.id, event.text, native(event.providerMetadata))
         return
       case "reasoning-end":
@@ -476,6 +489,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
         return
       case "tool-input-start":
         outputStarted = true
+        toolInputStarted = true
         yield* startToolInput(event)
         return
       case "tool-input-delta": {
@@ -619,6 +633,9 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     record: (): StepRecord => ({
       outputStarted,
       textStarted,
+      reasoningStarted,
+      reasoningReplayable,
+      toolInputStarted,
       providerFailed,
       failure: stepFailure,
       finish: stepSettlement,
