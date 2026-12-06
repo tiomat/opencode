@@ -46,6 +46,11 @@ import { MAX_STEPS_PROMPT } from "./max-steps.js"
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
 
+// The provider or an edge in front of it can drop a long stream at a fixed wall-clock limit. The partial answer is
+// kept, so the retry continues it instead of re-answering from the start and losing the text again.
+const CONTINUE_AFTER_STREAM_CUT =
+  "The previous response was cut off by a dropped connection before it finished. Continue from the exact point where the visible answer stopped. Do not repeat or summarize what is already written; end with complete sentences and code blocks."
+
 type DrainInput = Parameters<Interface["drain"]>[0]
 
 const layer = Layer.effect(
@@ -413,6 +418,12 @@ const layer = Layer.effect(
               error: outcome.error,
               assistantMessageID,
             })
+            if (outcome.continuation)
+              yield* bus.publish(SessionEvent.Synthetic, {
+                sessionID,
+                text: CONTINUE_AFTER_STREAM_CUT,
+                description: "Continuing after a dropped connection",
+              })
             if (outcome.freshAssistant) assistantMessageID = SessionMessage.ID.create()
           }),
           OutputLimit: Effect.fn("SessionRunner.continueOutputLimit")(function* (outcome) {

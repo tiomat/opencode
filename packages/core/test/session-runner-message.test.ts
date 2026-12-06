@@ -52,6 +52,36 @@ describe("toLLMMessages", () => {
     ])
   })
 
+  test("replays the visible text of a failed stream so a retry can continue it", () => {
+    const cut = (content: SessionMessage.Assistant["content"]) =>
+      SessionMessage.Assistant.make({
+        id: id("cut"),
+        type: "assistant",
+        agent: build,
+        model: { id: Model.ID.make("model"), providerID: Provider.ID.make("provider") },
+        content,
+        error: { type: "provider.transport", message: "Connection lost while reading the response: ECONNRESET" },
+        time: { created },
+      })
+    const text = (value: string) => SessionMessage.AssistantText.make({ type: "text", text: value })
+    const streaming = SessionMessage.AssistantTool.make({
+      type: "tool",
+      id: "call_cut",
+      name: "read",
+      state: { status: "streaming", input: '{"path":"REA' },
+      time: { created },
+    })
+
+    expect(toLLMMessages([cut([text("Partial answer")])], model)).toMatchObject([
+      { role: "assistant", content: [{ type: "text", text: "Partial answer" }] },
+    ])
+    // A call the cut interrupted is dropped, so the retried request never ends on an incomplete call.
+    expect(toLLMMessages([cut([text("Partial answer"), streaming])], model)).toMatchObject([
+      { role: "assistant", content: [{ type: "text", text: "Partial answer" }] },
+    ])
+    expect(toLLMMessages([cut([streaming])], model)).toEqual([])
+  })
+
   test("omits empty assistant turns", () => {
     const assistant = (value: string, content: SessionMessage.Assistant["content"]) =>
       SessionMessage.Assistant.make({

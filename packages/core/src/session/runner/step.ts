@@ -33,6 +33,8 @@ export type Outcome = Data.TaggedEnum<{
     readonly error: SessionError.Error
     readonly decision: SessionRunnerRetry.Decision
     readonly freshAssistant?: boolean
+    /** The attempt produced text before the stream was cut, so the retry continues that answer. */
+    readonly continuation?: boolean
   }
   RecoverFull: {}
   Compacted: {}
@@ -321,7 +323,12 @@ export const make = Effect.gen(function* () {
         }
 
         if (llmError && retry?.retry && tools.declines.length === 0 && !tools.interrupted)
-          return Outcome.Retry({ error: llmError, decision: retry, freshAssistant: true })
+          return Outcome.Retry({
+            error: llmError,
+            decision: retry,
+            freshAssistant: true,
+            continuation: recorded.textStarted && llmFailure !== undefined && isReadCut(llmFailure),
+          })
 
         if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
         if (tools.declines.length > 0) {
@@ -347,6 +354,10 @@ const isInterruptedStream = (failure: AIError) => {
   if (failure.reason._tag === "Transport") return failure.reason.operation === "read"
   return false
 }
+
+/** A dropped response body after visible text, which a retry can continue instead of re-answering. */
+const isReadCut = (failure: AIError) =>
+  failure.reason._tag === "Transport" && failure.reason.operation === "read"
 
 /** Tool.Error settles in each fiber; only user declines remain in the typed error channel. */
 const classifyToolExits = (

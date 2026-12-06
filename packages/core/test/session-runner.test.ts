@@ -6428,6 +6428,34 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
+  scenario("continues a stream cut after visible text instead of rewriting it", function* (s) {
+    const prompt = "Write a long answer"
+    yield* s.admit(prompt)
+    yield* s.llm.push(TestLLM.failAfter(streamDisconnected(), ...TestLLM.text("First half.", "cut-text")))
+    yield* s.llm.push(TestLLM.text(" Second half.", "continued-text"))
+
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Queue.take(scheduled)
+    yield* TestClock.adjust("3 seconds")
+    yield* Fiber.join(run)
+
+    expect(s.requests).toHaveLength(2)
+    const messages = s.requests[1]?.messages ?? []
+    expect(messages.at(-2)).toMatchObject({ role: "assistant", content: [Expected.text("First half.")] })
+    const last = messages.at(-1)
+    expect(last?.role).toBe("user")
+    expect(
+      last?.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
+    ).toContain("cut off by a dropped connection")
+    expect(yield* s.context).toMatchObject([
+      Expected.user(prompt),
+      Expected.assistant({ finish: "error" }, [Expected.text("First half.")]),
+      { type: "synthetic", description: "Continuing after a dropped connection" },
+      Expected.assistant({ finish: "stop" }, [Expected.text(" Second half.")]),
+    ])
+  })
+
   for (const failure of [providerUnavailable, websocketDisconnected]) {
     scenario(`bounds jittered exponential backoff before output for ${failure.name}`, function* (s) {
       yield* s.admit("Retry transport")

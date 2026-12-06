@@ -148,16 +148,26 @@ const ranTool = (item: SessionMessage.AssistantContent) =>
 const assistant = (message: SessionMessage.Assistant, model: Model.Ref, providerMetadataKey: string) => {
   const sameProvider = message.model.providerID === model.providerID
   const sameModel = sameProvider && message.model.id === model.id
-  // A failed stream is retried from what had already happened: the local calls that ran and everything
-  // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
-  // reply; hosted calls after it are provider-side reads, so the retry can redo them.
+  // A stream cut by a transport failure is retried with what it already showed: visible text and settled calls,
+  // while a call the cut interrupted is dropped so the retried request never ends on an incomplete call. Keeping the
+  // text lets the retry continue a long answer cut mid-sentence instead of rewriting it from the start.
   const kept =
     message.error === undefined || message.error.type === "aborted"
       ? message.content
-      : message.content.slice(
-          0,
-          message.content.findLastIndex((item) => item.type === "tool" && item.executed !== true && ranTool(item)) + 1,
-        )
+      : message.error.type === "provider.transport"
+        ? message.content.slice(
+            0,
+            message.content.findLastIndex(
+              (item) =>
+                item.type === "text" || (item.type === "tool" && (ranTool(item) || item.state.status === "error")),
+            ) + 1,
+          )
+        : message.content.slice(
+            0,
+            message.content.findLastIndex(
+              (item) => item.type === "tool" && item.executed !== true && ranTool(item),
+            ) + 1,
+          )
   // A stream cut by Esc, a crash or a failure may end mid-block, so its last block's provider state is not
   // replayed, and reasoning is only replayed once the model moved on to output. Calls it cut off before
   // they ran are dropped; input errors stay so the model can reissue the call.
