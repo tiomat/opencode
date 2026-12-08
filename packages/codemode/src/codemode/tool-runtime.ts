@@ -93,6 +93,11 @@ export type ToolDescription = {
 }
 
 const defaultSearchLimit = 10
+// Tool results over 50 KiB are cut by Core and the model sees a truncation marker instead of the JSON end, so a
+// search page stops well below that. Items carry full schemas (1–5 KB for a gateway tool), which used to make
+// `limit: 10` overflow the cap and hide `next` exactly when the model needed it.
+const SEARCH_PAGE_BYTES = 20_000
+const encoder = new TextEncoder()
 const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0))
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const SearchInput = Schema.Struct({
@@ -100,6 +105,10 @@ const SearchInput = Schema.Struct({
   namespace: Schema.optionalKey(Schema.String),
   limit: Schema.optionalKey(PositiveInt),
   offset: Schema.optionalKey(NonNegativeInt),
+  detail: Schema.optionalKey(Schema.Literals(["full", "compact"])).annotate({
+    description:
+      "What each item's `signature` carries: `full` (default) includes parameter docs; `compact` is a one-line signature without them, for browsing many names cheaply.",
+  }),
 })
 const SearchItem = Schema.Struct({
   path: Schema.String,
@@ -168,23 +177,37 @@ const flattenTools = <R>(
   ]
 }
 
+const renderSignature = <R>(visible: VisibleTool<R>, pretty: boolean): string =>
+  // Joining the final fragments avoids retaining the rendering's intermediate string ropes in JSC.
+  [
+    toolExpression(visible.path),
+    stringParameter(visible.tool)?.signature ??
+      (isEmptyInput(visible.tool) ? "()" : `(${inputTypeScript(visible.tool, pretty)})`),
+    `: Promise<${outputTypeScript(visible.tool, pretty)}>`,
+  ].join("")
+
+// Kept out of `ToolDescription`: the catalog's public shape is compared exactly, and compact signatures exist
+// only for search results.
+const compactSignatures = new WeakMap<ToolDescription, () => string>()
+
 const describeTool = <R>(visible: VisibleTool<R>): ToolDescription => {
   let signature: string | undefined
-  return {
+  let compact: string | undefined
+  const described: ToolDescription = {
     path: visible.path,
     description: visible.tool.description,
     get signature() {
       // Search ranks paths and descriptions first; only returned matches need their schemas rendered.
-      // Joining the final fragments avoids retaining the rendering's intermediate string ropes in JSC.
-      return (signature ??= [
-        toolExpression(visible.path),
-        stringParameter(visible.tool)?.signature ??
-          (isEmptyInput(visible.tool) ? "()" : `(${inputTypeScript(visible.tool, true)})`),
-        `: Promise<${outputTypeScript(visible.tool, true)}>`,
-      ].join(""))
+      return (signature ??= renderSignature(visible, true))
     },
   }
+  compactSignatures.set(described, () => (compact ??= renderSignature(visible, false)))
+  return described
 }
+
+/** One-line signature without parameter docs, rendered on first use. */
+const compactSignature = (description: ToolDescription): string =>
+  compactSignatures.get(description)?.() ?? description.signature
 
 /** Tools indexed once per runtime, with discovery materialized on demand. */
 export type Prepared<R = never> = {
@@ -441,7 +464,8 @@ const exactLookup = (searchIndex: ReadonlyArray<SearchEntry>) => {
 
 const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
   _tag: "CodeModeTool",
-  description: "Search available tools",
+  description:
+    "Search available tools. `limit` is the page size; when `next` is not null, continue with `next.offset`. Items carry the full signature by default; pass `detail: \"compact\"` for one-line signatures without parameter docs.",
   input: SearchInput,
   output: SearchOutput,
   execute: (input) =>
@@ -467,10 +491,24 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
               .filter((entry): entry is SearchEntry => entry !== undefined && inScope(entry))
               .toSorted((left, right) => left.position - right.position)[0]
       const ranked = exact !== undefined ? [exact] : rank(scoped, pathQuery, searchIndex)
-      const items = ranked.slice(offset, offset + (request.limit ?? defaultSearchLimit)).map(({ description }) => ({
-        ...description,
-        path: toolExpression(description.path),
-      }))
+      const compact = request.detail === "compact"
+      const pageLimit = request.limit ?? defaultSearchLimit
+      // A page stops at the byte budget even when `limit` is larger, and always returns at least one item:
+      // `remaining`/`next` then let the model continue instead of receiving a cut-off JSON answer.
+      const items: Array<typeof SearchItem.Type> = []
+      let bytes = 0
+      for (const { description } of ranked.slice(offset)) {
+        if (items.length >= pageLimit) break
+        const item = {
+          path: toolExpression(description.path),
+          description: description.description,
+          signature: compact ? compactSignature(description) : description.signature,
+        }
+        const size = encoder.encode(JSON.stringify(item)).length
+        if (items.length > 0 && bytes + size > SEARCH_PAGE_BYTES) break
+        items.push(item)
+        bytes += size
+      }
       const remaining = Math.max(0, ranked.length - offset - items.length)
       return {
         items,

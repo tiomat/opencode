@@ -1072,6 +1072,72 @@ describe("CodeMode public contract", () => {
     }
   })
 
+  test("search stops a page at the byte budget and reports the next offset", async () => {
+    const large = (description: string) =>
+      Tool.make({
+        description,
+        input: {
+          type: "object",
+          properties: Object.fromEntries(
+            Array.from({ length: 300 }, (_, index) => [
+              `field_${index}`,
+              { type: "string", description: "x".repeat(80) },
+            ]),
+          ),
+          required: ["field_0"],
+        },
+        output: Schema.String,
+        execute: () => Effect.succeed("ok"),
+      })
+    const runtime = CodeMode.make({ tools: { big: { first: large("First big tool"), second: large("Second big tool") } } })
+
+    const result = await Effect.runPromise(runtime.execute(`return search({ query: "", limit: 10 })`))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const value = result.value as {
+      items: Array<{ path: string; signature: string }>
+      remaining: number
+      next: { offset: number } | null
+    }
+    // One item already fills the page; the second must arrive through `next`, not in a cut-off answer.
+    expect(value.items).toHaveLength(1)
+    expect(value.items[0]?.path).toBe("tools.big.first")
+    expect(value.items[0]?.signature).toContain("/**")
+    expect(value.remaining).toBe(1)
+    expect(value.next).toStrictEqual({ offset: 1 })
+
+    const rest = await Effect.runPromise(runtime.execute(`return search({ query: "", limit: 10, offset: 1 })`))
+    expect(rest.ok).toBe(true)
+    if (rest.ok) {
+      expect((rest.value as { items: Array<{ path: string }> }).items.map((item) => item.path)).toEqual([
+        "tools.big.second",
+      ])
+    }
+  })
+
+  test("detail: compact drops parameter docs, full keeps them", async () => {
+    const lookup = Tool.make({
+      description: "Look up a documented thing",
+      input: {
+        type: "object",
+        properties: { id: { type: "string", description: "Owner id" } },
+        required: ["id"],
+      },
+      output: Schema.String,
+      execute: () => Effect.succeed("ok"),
+    })
+    const runtime = CodeMode.make({ tools: { doc: { lookup } } })
+    const search = async (detail: "full" | "compact") => {
+      const result = await Effect.runPromise(runtime.execute(`return search({ query: "doc", detail: ${JSON.stringify(detail)} })`))
+      if (!result.ok) throw new Error(result.error.message)
+      return (result.value as { items: Array<{ signature: string }> }).items[0]!.signature
+    }
+
+    expect(await search("compact")).toBe("tools.doc.lookup({ id: string }): Promise<string>")
+    expect(await search("full")).toContain("/** Owner id */")
+    expect(await search("full")).toContain("\n")
+  })
+
   test("scopes search to one namespace and browses it alphabetically", async () => {
     const simple = (description: string) =>
       Tool.make({
