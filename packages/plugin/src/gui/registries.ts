@@ -880,6 +880,11 @@ export interface Theme {
 export interface SlotMap {
   /** Full-width strip under the window content, above toasts. */
   readonly "window.bottom": Record<string, never>
+  /**
+   * The bottom of the vertical session sidebar, under the session list and above the titlebar items.
+   * Renders outside any session screen; use `ctx.sessions.current()` for the routed session.
+   */
+  readonly "navigation.footer": Record<string, never>
   /** The timeline title row. Cached timelines stay mounted while hidden; `active` is false then. */
   readonly "session.header": {
     /** The timeline's owning session screen; always present, also while the timeline is cached. */

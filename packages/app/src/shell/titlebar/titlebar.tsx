@@ -41,6 +41,7 @@ import { ActivityRing } from "@opencode/ui/activity-ring"
 import { RecentlyClosedTabsMenu } from "./recently-closed-tabs-menu"
 import { useSettingsCommand, useSettingsDialog } from "@/settings/command"
 import { TitlebarItems, useTitlebarItems } from "@/runtime/plugin/titlebar-items"
+import { PluginSlot } from "@/runtime/plugin/render"
 import { createRouteTabSync } from "./route-sync"
 import { createAutoTabSections } from "./auto-tab-sections"
 import {
@@ -1099,6 +1100,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                         <TitlebarItems items={titlebarItems} vertical />
                                       </div>
                                     </Show>
+                                    <PluginSlot at="navigation.footer" input={{}} />
                                   </Portal>
                                 )}
                               </Show>

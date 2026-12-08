@@ -204,6 +204,8 @@ export interface SlotMap {
   readonly "session.panel": PanelInput
   readonly "sidebar.content": { readonly sessionID: string }
   readonly "sidebar.footer": { readonly sessionID: string }
+  /** Bottom of the vertical session-tab rail, under the list and the New Session row. */
+  readonly "navigation.footer": { readonly sessionID?: string }
 }
 export type SlotPath = keyof SlotMap
 

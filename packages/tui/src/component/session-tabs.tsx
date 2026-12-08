@@ -53,6 +53,7 @@ import { Keymap } from "../context/keymap"
 import "./spinner-renderable"
 import { SPINNER_FRAMES } from "./spinner-frames"
 import { SessionTabsRailControls, SessionTabHalfRow } from "./session-tabs-rail"
+import { Slot } from "../plugin/render"
 import "./title-shimmer"
 
 export const TAB_SPINNERS = {
@@ -1225,6 +1226,7 @@ function VerticalSessionTabs(props: {
           </Show>
         </box>
       </scrollbox>
+      <Slot path="navigation.footer" input={{ get sessionID() { return activeID() } }} />
       <Show when={compact() && !dragging() && !contextMenu() && hovered()}>
         {(sessionID) => (
           <box
