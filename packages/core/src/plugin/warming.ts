@@ -6,6 +6,7 @@ import type { SessionHooks } from "@opencode/plugin/effect/session"
 import type { Provider } from "@opencode/schema/provider"
 import { Session } from "@opencode/schema/session"
 import { ConfigWarming } from "@opencode/schema/config/warming"
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Cause, Clock, Data, Deferred, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
 import { Bus } from "../bus.js"
 import { Config } from "../config.js"
@@ -119,7 +120,7 @@ export const Plugin = define({
     const outlived = new Set<Session.ID>()
 
     // The interval counts from when the latest request or ping was sent, since that is when the cache's lifetime starts.
-    const warm = Effect.fn("WarmingPlugin.warm")(function* (sessionID: Session.ID, settings: Settings, sent: number) {
+    const warm = Effect.fnUntraced(function* (sessionID: Session.ID, settings: Settings, sent: number) {
       const expires = sent + Duration.toMillis(settings.duration)
       while (true) {
         const due = Math.min(sent + Duration.toMillis(settings.interval), expires)
@@ -187,7 +188,7 @@ export const Plugin = define({
               yield* FiberMap.run(
                 loops,
                 event.sessionID,
-                warm(event.sessionID, settings, yield* Clock.currentTimeMillis),
+                withoutParentSpan(warm(event.sessionID, settings, yield* Clock.currentTimeMillis)),
               )
             }),
           Off: () => stop,

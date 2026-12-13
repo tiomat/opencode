@@ -33,6 +33,7 @@ Generated clients follow the assembled public `HttpApi`. GitHub issues own activ
 | [Provider policy](./provider-policy.md)             | Accepted and implemented | Allow or deny provider use and permission checks, with Console-managed statements having final authority. |
 | [Claude Agent provider](./claude-agent-provider.md) | Draft                    | Record the design decisions behind the Claude Agent provider.                                             |
 | [Idle compaction](./idle-compaction.md)             | Draft                    | Record why open Sessions compact before prompt-cache expiry, gated by client presence leases.             |
+| [Identities](./identities.md)                       | Draft                    | Sign in once with a company identity provider and use the token for providers and MCP servers.            |
 
 ## Historical Context
 
