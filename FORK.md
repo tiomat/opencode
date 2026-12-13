@@ -34,6 +34,12 @@ Fork-local features stay on the fork: no upstream PRs for them. Upstream-worthy 
 
 ## Fork-local features
 
+Upstream replaced the SolidJS web/desktop client (`packages/app`, `packages/session-ui`,
+`packages/gui-plugins`) with OpenCode (Rune) in `packages/desktop`. The fork's web patches — the slim
+mobile touch dock, the PWA/service-worker fixes, the presence reporter, and the `navigation.footer`
+plugin slot — lived in those packages and are gone with them; the Rune web app is upstream's. The
+server-side presence endpoint and the core idle-compaction scheduler stay.
+
 - **File links in the TUI.** A markdown link to a local file in a transcript used to fail with
   «Only http and https links can be opened in the browser». Now `[report.md](report.md)` opens the
   file in `$OPENCODE_FILE_APP` (default `Zed`), resolving relative paths against the session
@@ -47,7 +53,19 @@ Fork-local features stay on the fork: no upstream PRs for them. Upstream-worthy 
 
 ## Build and service
 
-The background service (phone, TUI, web) runs the fork binary built from `vp/local`; the build channel is `vp-local` (service registration `service-vp-local.json`). The web UI is embedded into the same binary and served at `/app`.
+The background service (phone, TUI, web) runs the fork binary built from `vp/local`; the build channel is `vp-local` (service registration `service-vp-local.json`). The web UI is the Rune Web bundle from `packages/desktop/target/web`, embedded into the same binary and served at `/app`.
+
+Building the web bundle (first run compiles the whole Rune workspace for wasm and takes a while):
+
+```sh
+cd packages/desktop && pwsh scripts/web.ps1 -NoServe     # -> target/web
+```
+
+Needs Homebrew `powershell`, `rustup target add wasm32-unknown-unknown --toolchain 1.99.1` (the
+workspace pins that toolchain), and `wasm-bindgen-cli` at the `Cargo.lock` version
+(`cargo install wasm-bindgen-cli --version 0.2.129 --locked`). CI builds the same bundle and passes
+it through `OPENCODE_WEB_DIR`. Without a bundle the CLI build fails on purpose; `--skip-web-ui`
+builds a headless binary with no `/app`.
 
 - `~/dev/machine/bin/opencode-fork-upgrade` — sync upstream into `vp/local`, rebuild, restart the service (breaks live agent sessions).
 - `~/dev/machine/bin/opencode-fork-check` — weekly reminder when the fork or the binary is stale.
@@ -61,10 +79,11 @@ Iterate on the fork without breaking the running service:
 
 1. Edit on `vp/local` (or a patch branch, then merge — see above).
 2. Check from the package directory: `bun typecheck`, tests via `bun run script/test.ts test/<file>` (never from repo root).
-3. Build: `cd packages/cli && bun run build --single` (a few minutes).
-4. Verify the build landed: `grep -c '<a string your change introduced>' packages/cli/dist/cli-darwin-arm64/bin/opencode` and check the binary mtime. Builds do update the binary; when in doubt, grep it instead of blaming caching.
-5. Restart safely: `~/dev/machine/bin/opencode-fork-restart` — kills stale fork TUIs, restarts the service, waits for `/app`. Never use a bare `vpa restart opencode` while a fork TUI is open (see Pitfalls).
-6. Verify the service: `/app` returns 200; `OPENCODE_FLAGS` is present in the service env (`ps eww -p <pid>`); live logs via `vpa logs opencode`.
+3. If `packages/desktop` changed, rebuild the Rune Web bundle: `cd packages/desktop && pwsh scripts/web.ps1 -NoServe` (see above).
+4. Build: `cd packages/cli && bun run build --single` (a few minutes).
+5. Verify the build landed: `grep -c '<a string your change introduced>' packages/cli/dist/cli-darwin-arm64/bin/opencode` and check the binary mtime. Builds do update the binary; when in doubt, grep it instead of blaming caching.
+6. Restart safely: `~/dev/machine/bin/opencode-fork-restart` — kills stale fork TUIs, restarts the service, waits for `/app`. Never use a bare `vpa restart opencode` while a fork TUI is open (see Pitfalls).
+7. Verify the service: `/app` returns 200; `OPENCODE_FLAGS` is present in the service env (`ps eww -p <pid>`); live logs via `vpa logs opencode`.
 
 The restart breaks live agent sessions (they run through this service); clients reconnect on their own. A restart issued from inside an agent session interrupts that session's tool call — expected; verify health afterwards. A background shell containing the restart is cancelled with the service's process tree: restart in a separate foreground call, then start captures.
 
@@ -75,6 +94,7 @@ The restart breaks live agent sessions (they run through this service); clients 
 - **Flag shadowing.** A project config's `experimental` block shadows the global one entirely (latest-wins). The wrapper's `OPENCODE_FLAGS` env override is the reliable enablement; verify it in the service env, not in config files.
 - **Idle-compaction test never fires.** The session must be genuinely idle for ~TTL − 90s (3.5 min for a 5m TTL) with a presence lease (open tab). Any user message or assistant processing blocks it; API reads do not. Don't chat with the test session while waiting — watch `vpa logs opencode` for the `idle compaction` line and the session's compaction marker instead.
 - **Debugging blind.** Before removing diagnostic logging, capture one full idle window with it; after a rebuild, confirm the marker string is in the binary. Most "it doesn't work" rounds here were stale logs or an unverified build, not the feature.
+- **Missing web bundle.** `bun run build` refuses without `packages/desktop/target/web` (or `OPENCODE_WEB_DIR`). `--skip-web-ui` builds a headless binary that serves no `/app` — the phone UI dies silently until the next real build. The wasm32 target must be added to the workspace's pinned toolchain, not just the default one.
 
 ## Feature flags
 

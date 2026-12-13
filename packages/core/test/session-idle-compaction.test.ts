@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
-import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
+import { languageModel } from "../../ai/test/lib/model"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
@@ -39,7 +39,7 @@ import { makeLocationServiceMap } from "./fixture/location-service-map"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
 
-const model = LanguageModel.make({ id: "summary-model", provider: "test", route: OpenAIChat.route })
+const model = languageModel({ id: "summary-model", provider: "test", api: OpenAIChat.api })
 
 let modelCache: Provider.Cache | undefined = { ttl: "5m" }
 let nativeCompaction = false

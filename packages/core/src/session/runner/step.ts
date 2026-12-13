@@ -473,7 +473,7 @@ const isInterruptedStream = (failure: AIError) => {
 
 /** A dropped response body after visible text, which a retry can continue instead of re-answering. */
 const isReadCut = (failure: AIError) =>
-  failure.reason._tag === "Transport" && failure.reason.operation === "read"
+  failure.reason._tag === "Network" && failure.reason.operation === "read"
 
 /** Tool.Error settles in each fiber; only user declines remain in the typed error channel. */
 const classifyToolExits = (

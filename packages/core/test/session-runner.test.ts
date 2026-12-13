@@ -43,7 +43,6 @@ import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { Money } from "@opencode/schema/money"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionPresence } from "@opencode/core/session/presence"
-import { Flag } from "@opencode/core/flag"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRunCoordinator } from "@opencode/core/session/run-coordinator"
 import { SessionRunner } from "@opencode/core/session/runner/index"
@@ -492,7 +491,6 @@ const layer = Layer.unwrap(
       PluginSupervisor.node.replace(Layer.empty),
       Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.suspend(() => state.activationHook) })),
       SessionModelTransport.node.replace(modelTransport),
-      Flag.node.replace(Flag.testLayer([], { overrides: "idle_compaction" })),
     ]
     const runnerLayer = AppNodeBuilder.build(SessionRunnerLLM.node, [
       ...replacements,
@@ -7196,9 +7194,9 @@ describe("SessionRunnerLLM", () => {
     yield* s.llm.push(
       TestLLM.failAfter(
         streamDisconnected(),
-        LLMEvent.stepStart({ index: 0 }),
-        LLMEvent.reasoningStart({ id: "cut-reasoning" }),
-        LLMEvent.reasoningDelta({ id: "cut-reasoning", text: "Plan the answer." }),
+        StreamEvent.stepStart({ index: 0 }),
+        StreamEvent.reasoningStart({ id: "cut-reasoning" }),
+        StreamEvent.reasoningDelta({ id: "cut-reasoning", text: "Plan the answer." }),
       ),
     )
     yield* s.llm.push(TestLLM.text("Answer.", "answer"))
