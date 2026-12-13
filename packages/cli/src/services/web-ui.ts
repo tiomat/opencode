@@ -49,6 +49,10 @@ function serveUI(
   brotli: BrotliMap | undefined,
   etags: Map<string, string> | undefined,
 ) {
+  // The Solid web app used to live at `/app`; the Rune shell is served from the root so its relative asset URLs
+  // resolve. Move installed home-screen apps and old bookmarks over instead of falling back to the shell there.
+  if (url.pathname === "/app" || url.pathname.startsWith("/app/"))
+    return Effect.succeed(HttpServerResponse.redirect(`${url.pathname.slice("app".length + 1) || "/"}${url.search}`))
   const key = url.pathname.replace(/^\//, "")
   // A browser that takes brotli gets the embedded bytes as they are, so the server decompresses nothing. The HTML stays
   // decoded so CSP inspection (if any) can read the document directly.

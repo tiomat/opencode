@@ -45,6 +45,9 @@ server-side presence endpoint and the core idle-compaction scheduler stay.
   file in `$OPENCODE_FILE_APP` (default `Zed`), resolving relative paths against the session
   directory; the system handler is the fallback for formats the app cannot open. `OPENCODE_FILE_APP=`
   (empty) always uses the system handler. Commit `feat(tui): open local file links from the transcript`.
+- **Legacy `/app` URLs.** The Solid web app lived at `/app`; the Rune shell serves from the root so its relative
+  asset URLs resolve. The CLI redirects `/app` and `/app/*` to `/` and the matching root path, keeping installed
+  home-screen apps and old bookmarks working. Commit `feat(cli): move the legacy /app URL to the Rune shell`.
 - **Warming → idle compaction.** Present, unarchived root sessions with at least 100k prompt tokens
   warm their provider cache for the configured window (60 minutes on this machine), then compact
   immediately while the cache is still warm. Returning user input cancels the handoff. The

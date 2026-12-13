@@ -109,6 +109,31 @@ describe("web UI", () => {
     }).pipe(Effect.provide(NodeFileSystem.layer)),
   )
 
+  test("moves the old /app URLs to the root shell", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const transform = yield* WebUi.handler({
+            assets: { "index.html": "<html></html>", "boot.js": "console.log('boot')" },
+          })
+          const http = yield* NodeHttpServer.make(createServer, { host: "127.0.0.1", port: 0 })
+          yield* http.serve(transform(Effect.succeed(HttpServerResponse.empty({ status: 404 }))))
+          const origin = HttpServer.formatAddress(http.address)
+          const move = (pathname: string) =>
+            Effect.promise(async () => {
+              const response = await fetch(`${origin}${pathname}`, { redirect: "manual" })
+              await response.arrayBuffer()
+              return { status: response.status, location: response.headers.get("location") }
+            })
+
+          expect(yield* move("/app")).toEqual({ status: 302, location: "/" })
+          expect(yield* move("/app/")).toEqual({ status: 302, location: "/" })
+          expect(yield* move("/app/boot.js?v=1")).toEqual({ status: 302, location: "/boot.js?v=1" })
+        }),
+      ).pipe(Effect.provide(NodeFileSystem.layer)),
+    )
+  })
+
   test("sends embedded brotli bytes as they are to browsers that accept them", async () => {
     const script = "console.log('compressed')".repeat(50)
     const html = "<html><body>compressed</body></html>"
