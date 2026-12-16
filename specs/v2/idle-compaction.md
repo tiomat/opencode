@@ -16,7 +16,7 @@ Prompt cache entries expire after a provider TTL (Anthropic: five minutes by def
 
 Core already owns the pieces: compaction control items with one-pending-per-Session dedup (`session/inbox.ts`), context estimation and due checks (`session/compaction.ts`), cache-lifetime awareness (`cacheLifetime`, default five minutes, `CACHE_MARGIN` 30 seconds, used by `precompute`), and a per-session timer precedent in the warming plugin (`plugin/warming.ts`).
 
-What Core cannot see is which Sessions are open in client tabs. Tab state is client-local (app `useTabs`, TUI `useSessionTabs`), and clients freeze (backgrounded PWA) or die (evicted from memory) exactly in the scenarios this feature targets. The decision must therefore live on the server, and presence must not require the client to be alive at decision time.
+What Core cannot see is which Sessions are open in client tabs. Tab state is client-local (TUI `useSessionTabs`; the Rune web app has no presence reporter yet), and clients freeze (backgrounded PWA) or die (evicted from memory) exactly in the scenarios this feature targets. The decision must therefore live on the server, and presence must not require the client to be alive at decision time.
 
 The cache's true clock is the **anchor**: the newest assistant message with a measured prompt, whose request last wrote the cached prefix. `time_idle` is only a proxy and is always at least one millisecond newer than the anchor (`projector.ts` advances it monotonically at the terminal event). Timers therefore arm from the anchor, not from `time_idle`; `time_idle` serves as the epoch identity carried in the idle item.
 
@@ -74,7 +74,7 @@ The scheduler calls `admitCompaction` and `execution.wake` directly, not the `Se
 - A usable held `precompute` summary is applied without a model call, waiting for an in-flight summary fiber as `usePrecomputed` does today.
 - Failure publishes `session.compaction.failed` with reason `"idle"` and is terminal for the epoch: law 6 counts failed compactions as well as completed ones, so even a fast provider failure that leaves the anchor warm cannot loop. There is no explicit retry. The user may see a failed marker they did not order; that is accepted as visibility of spent tokens.
 
-`session.compaction.started/ended` carry reason `"idle"`. Client labeling of the marker is a follow-up change.
+`session.compaction.started/ended` carry reason `"idle"`. The TUI labels the marker `Idle compaction`; the Rune web app shows its generic compaction label.
 
 ## Surfaces
 
@@ -85,7 +85,7 @@ The change is not confined to a new module:
 - Wire literals for compaction reasons in `schema/src/session-event.ts` and `schema/src/session-message.ts` gain `"idle"`.
 - Protocol gains `experimental.session.presence`; the SDK is regenerated (`bun run generate` from `packages/client`). The payload's `handoff` field rides the same regeneration.
 - Core gains the presence registry, the scheduler, the flag, and `compaction.idle.min_tokens`. The warming plugin gains the ephemeral `session.warming.handoff` event; the scheduler subscribes to it and keeps a process-local handoff clock map.
-- App and TUI report presence; marker labeling follows separately.
+- The TUI reports presence (`packages/tui/src/context/session-tabs.tsx` via `@opencode/client/solid`); the Rune web app (`packages/desktop`) does not report presence yet, so a Session open only in Rune Web holds no lease. The TUI labels idle compaction markers; the old Solid app's reporter went away with `packages/app`.
 
 ## Alternatives Considered
 
