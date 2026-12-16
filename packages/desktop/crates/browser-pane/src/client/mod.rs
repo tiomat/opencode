@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rune::{KeyEvent, Waker};
+use rune::{KeyEvent, Tx, Waker};
 use serde_json::Value;
 
 use crate::frame::{self, TabSurface};
@@ -290,7 +290,7 @@ pub struct BrowserHost {
     pub(crate) waker: Option<Waker>,
     /// What the engine's messages wake, when the app gave one (set_message_waker).
     pub(crate) message_waker: Option<Waker>,
-    shell_shortcut: Option<fn(&KeyEvent) -> bool>,
+    shell_shortcut: Option<fn(&KeyEvent, &Tx) -> bool>,
     pub(crate) socket_override: Option<PathBuf>,
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub(crate) profile_dir: Option<PathBuf>,
@@ -317,7 +317,7 @@ pub struct BrowserHost {
     /// The person's Copy image results (`Ok(png_b64)` or `Err(reason)`), drained by the app.
     pub(crate) copied_images: VecDeque<Result<String, String>>,
     /// Host-bridged text copy/cut results, drained by the app for its clipboard (#1308).
-    pub(crate) copied_texts: VecDeque<String>,
+    pub(crate) copied_texts: VecDeque<crate::prompts::CopiedText>,
     /// Tabs whose first navigation became the person's download, now placed: drained by the app.
     pub(crate) download_only_tabs: VecDeque<u64>,
     pub(crate) app_links: VecDeque<(u64, String)>,
@@ -375,6 +375,7 @@ pub struct BrowserHost {
     pub(crate) tab_favicons: HashMap<u64, (Option<String>, HashMap<String, String>)>,
     /// Extension wake requests (`EngineMsg::ExtensionWakeTab`) drained by desktop's `poll_browser`.
     pub(crate) pending_ext_wakes: VecDeque<crate::residency::ExtensionWakeRequest>,
+    pub(crate) suppressed_keys: HashSet<input::SuppressedKey>,
 }
 
 impl Default for BrowserHost {
@@ -462,6 +463,7 @@ impl BrowserHost {
             extensions: Default::default(),
             tab_favicons: HashMap::new(),
             pending_ext_wakes: VecDeque::new(),
+            suppressed_keys: HashSet::new(),
         }
     }
 
@@ -585,7 +587,7 @@ impl BrowserHost {
         self.caps.preview()
     }
 
-    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent) -> bool) {
+    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent, &Tx) -> bool) {
         self.shell_shortcut = Some(check);
     }
 
@@ -780,17 +782,13 @@ impl Drop for BrowserHost {
 
 #[cfg(not(feature = "engine"))]
 impl BrowserHost {
-    pub(crate) fn initial_status() -> EngineStatus {
-        EngineStatus::Unsupported
-    }
+    pub(crate) fn initial_status() -> EngineStatus { EngineStatus::Unsupported }
 
     /// No engine runs on this platform yet: tabs stay mock-only and the status stays as it is.
     pub fn start_install(&mut self) {}
 
     /// No engine to respawn without the `engine` feature.
-    pub fn recover_transient_fault(&mut self) -> bool {
-        false
-    }
+    pub fn recover_transient_fault(&mut self) -> bool { false }
 
     pub(crate) fn ensure_connected(&mut self) {}
 

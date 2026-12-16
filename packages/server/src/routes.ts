@@ -26,6 +26,7 @@ import { Session } from "@opencode/core/session"
 import { SessionIdleCompaction } from "@opencode/core/session/idle-compaction"
 import { SessionPresence } from "@opencode/core/session/presence"
 import { Instance } from "@opencode/core/instance/service"
+import { SessionAsset } from "@opencode/core/session/asset"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { ShellSelect } from "@opencode/core/shell/select"
@@ -104,6 +105,7 @@ const applicationServiceNodes = [
   SessionIdleCompaction.node,
   Instance.node,
   SessionTransfer.node,
+  SessionAsset.node,
   InstructionEntry.node,
   SdkPlugins.node,
   PluginUpdate.node,

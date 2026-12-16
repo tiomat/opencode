@@ -435,6 +435,8 @@ fn sweep_superseded_updater_bundles(root: &Path, installed_version: &str) {
     let active_receipt = win_install::read_stage_receipt(root);
     let ctx = win_install::ReadySweepContext {
         current_version: installed_version,
+        exe: win_install::EXE,
+        companion_dll: Some(win_install::DLL),
         keep_ready: active_receipt.as_ref().map(|r| (r.dir.as_str(), r.version.as_str())),
         self_pid: std::process::id(),
     };
@@ -523,7 +525,15 @@ fn warm_image(exe: &Path) -> std::io::Result<()> {
 pub fn launch(root: &Path, args: &Args) -> i32 {
     let exe = root.join(EXE);
     let home = std::env::var_os("USERPROFILE").map_or_else(|| root.to_path_buf(), PathBuf::from);
-    match Command::new(&exe).current_dir(home).env_remove("__COMPAT_LAYER").creation_flags(DETACHED_PROCESS).spawn() {
+    match Command::new(&exe)
+        .current_dir(home)
+        .env_remove("__COMPAT_LAYER")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS)
+        .spawn()
+    {
         Ok(child) => {
             args.log(&format!("started {} (pid {})", exe.display(), child.id()));
             0

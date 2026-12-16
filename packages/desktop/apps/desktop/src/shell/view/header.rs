@@ -228,7 +228,7 @@ pub(super) fn header_with_context(
 /// details, and any third-party `session.header` plugin slots). In a narrow window the location's
 /// worktree name hides, then its project name, then the actions drop their details; only then does
 /// the title truncate.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str) -> El {
     let context = HeaderContext { toggle_in_strip: crate::panels::view::toggle_in_strip(s), launch: false, plugins: None };
     header_in_with_toggle(s, p, info, t, scope, context)
@@ -255,20 +255,22 @@ fn header_in_with_toggle(
     let find_el = crate::find::bar(s, p);
     let dir = info.map(|i| s.queue.starts.directory(&i.id).unwrap_or(&i.directory));
     let project = info.and_then(|i| s.project_for_session_in(i, dir.unwrap_or(&i.directory)));
-    let proj = dir.map(|d| super::project_or_dir(project, d)).unwrap_or_default();
+    let proj = dir.filter(|d| !opencode_kit::path::is_scratch(d)).map(|d| super::project_or_dir(project, d));
     let trail = info.map(|i| ancestors(s, i)).unwrap_or_default();
     let worktree = info.filter(|i| i.parent.is_none()).and(dir).and_then(|d| super::location::worktree_name(s, project, d));
     let actions_ctx = header_actions_ctx(s, reserve_side, inset_end, status_el.is_some(), find_el.is_some());
-    let fit = fit(s, info, &proj, worktree.as_deref(), actions_ctx, scope);
+    let fit = fit(s, info, proj.as_deref().unwrap_or_default(), worktree.as_deref(), actions_ctx, scope);
     let compact = fit.compact();
 
     let mut location = row().key(session_scoped(scope, info, "header-location")).gap(0.0).center_y();
     let mut title_box = row().key(session_scoped(scope, info, "header-title")).gap(TITLE_GAP).center_y().grow(1.0).min_w(0.0);
     if let Some(info) = info {
-        let slash_beat = 2 + usize::from(worktree.is_some());
-        let trigger = super::location::trigger(s, p, project, &proj, worktree.as_deref(), fit.collapse(), launch);
+        let slash_beat = if proj.is_none() { 0 } else { 2 + usize::from(worktree.is_some()) };
+        let trigger = super::location::trigger(s, p, project, proj.as_deref(), worktree.as_deref(), fit.collapse(), launch);
         location = location.child(trigger);
-        location = location.child(crumb(separator(p, !trail.is_empty()).key("session-slash"), launch, slash_beat));
+        if proj.is_some() {
+            location = location.child(crumb(separator(p, !trail.is_empty()).key("session-slash"), launch, slash_beat));
+        }
         if !trail.is_empty() {
             // Beside a subagent's ancestors the location takes at most 60% and gives way first.
             location = location.shrink().min_w(0.0);
@@ -460,7 +462,7 @@ fn fit(
         None => {
             let label = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
             let gap = 8.0;
-            (title_width(info, subagent_running), text_w(proj, label) + gap, worktree.map(|w| text_w(w, label) + gap))
+            (title_width(info, subagent_running), if proj.is_empty() { 0.0 } else { text_w(proj, label) + gap }, worktree.map(|w| text_w(w, label) + gap))
         }
     };
     let actions_key = session_scoped(scope, Some(info), "header-actions");
@@ -492,7 +494,8 @@ fn fit(
         // of candidate. Reconstruct location + title_box from the header's fixed
         // insets, toggle, action margin and actions, not two moving child widths.
         let hdr_key = header_key(scope);
-        let toggle = rune::memo::layout_in_with(&hdr_key, "toggle-space", |r| r[2]).unwrap_or(0.0);
+        // Fit against the destination, not every tick of the live spacer.
+        let toggle = sidebar::collapsed_width(s);
         let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
         let saved = match state { HeaderFit::Compact { saved, .. } => saved, _ => 0.0 };
         let reserved = 10.0 + inset_end + toggle + 6.0 + actions + title_w + saved;

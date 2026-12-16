@@ -116,7 +116,7 @@ impl Dependencies {
     }
 
     pub(crate) fn media_stamp<S: TimelineHost>(&self, s: &S, session: &str) -> Option<u64> {
-        let inline = self.links && s.transcript_media();
+        let inline = s.transcript_media() && (self.links || (self.markdown && s.reply_index(session).is_some_and(|i| !i.is_empty())));
         if !(self.images || self.markdown || self.videos || inline) {
             return None;
         }
@@ -146,7 +146,8 @@ impl Dependencies {
         let ui_on = self.ui && s.code_block_lang("ui");
         ui_on.hash(&mut h);
         if ui_on || self.column_width {
-            crate::genui::width(s).to_bits().hash(&mut h);
+            let width = if ui_on || self.math || self.fence { crate::genui::width(s) } else { super::block_width(s) };
+            width.to_bits().hash(&mut h);
         }
         if ui_on {
             s.active_session_id().hash(&mut h);
