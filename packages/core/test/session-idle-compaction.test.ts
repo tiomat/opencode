@@ -77,6 +77,7 @@ const context = Layer.mock(SessionContext.Service)({
   resolveModel: () => resolveFixture(),
   selectTitle: () => Effect.die("unused"),
   request: {
+    provider: () => Effect.die("unused"),
     primary: () => Effect.die("unused"),
     compaction: () => Effect.die("unused"),
     generate: () => Effect.die("unused"),

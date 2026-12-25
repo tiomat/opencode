@@ -1,9 +1,9 @@
 //! Narrow descendant-subagent activity and metadata stamps for session-page regions.
 
-use std::hash::{Hash, Hasher};
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::Tracked;
-use rustc_hash::FxHasher;
 
 use super::tls::{
     SubagentChildrenEntry, SubagentChildrenKey, TranscriptRefsKey,
@@ -54,6 +54,8 @@ pub(super) struct ChildActivity {
     pub(super) job: bool,
     pub(super) clock: ChildClock,
     pub(super) running: bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    ready: bool,
 }
 
 fn subagent_clock_context_for_tiles(s: &App, shown: &str, tiles: bool) -> ClockContext {
@@ -89,6 +91,7 @@ fn activity_key<'a>(
     s: &'a App,
     shown: &str,
     tiles: bool,
+    descendants_only: bool,
 ) -> (ClockContext, SubagentChildrenKey, &'a str, &'a str) {
     let clock = subagent_clock_context_for_tiles(s, shown, tiles);
     // Replays `s.checkout.state`'s tracked read across O(1) stamp cache hits.
@@ -109,10 +112,7 @@ fn activity_key<'a>(
             s.kernel.slots.version(&crate::agent_rows::AGENT_ROWS),
         ),
         tier_gen,
-        shells: (
-            s.kernel.slots.cell_id(&crate::subagents::SHELLS),
-            s.kernel.slots.version(&crate::subagents::SHELLS),
-        ),
+        subagent_jobs: s.subagent_jobs_stamp(descendants_only.then_some(shown)),
         running: (Tracked::id(&s.running), Tracked::version(&s.running)),
         tiles,
         is_fixture: matches!(Tracked::untracked(&s.source), crate::Source::Fixture),
@@ -125,7 +125,7 @@ pub(super) fn refs_activity_key<'a>(
     s: &'a App,
     shown: &str,
 ) -> (ClockContext, SubagentChildrenKey, &'a str, &'a str) {
-    activity_key(s, shown, Tracked::untracked(&s.settings).timeline_tiles())
+    activity_key(s, shown, Tracked::untracked(&s.settings).timeline_tiles(), false)
 }
 
 pub(super) fn transcript_refs_key(s: &App, activity: SubagentChildrenKey) -> TranscriptRefsKey {
@@ -166,28 +166,147 @@ pub(super) fn subagent_session_clock(
     SessionClock::Tier(ctx.timer, rows.parent_timer_tier_stamp_in(scope, shown))
 }
 
-/// Computes per-child activity for subagent rows, gating `rows.polled_ms()` strictly on
-/// `Rolling` or assistive mode and hashing only the width tier for `LiveText` timers.
-pub(super) fn child_activity(s: &App, id: &str, ctx: ClockContext) -> ChildActivity {
-    use crate::agent_rows::AgentRowsHost;
-    let rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-    let scope = AgentRowsHost::server_scope(s);
-    let job = s.child_job_running(id);
-    let running = job
-        || rows.is_child_running_in(scope, id)
-        || rune::Tracked::untracked(&s.running).contains(id);
-    let clock = if !running || !ctx.visible {
-        ChildClock::Off
-    } else if ctx.polled {
-        ChildClock::Polled(rows.polled_ms())
-    } else {
-        ChildClock::Tier(ctx.timer, rows.child_timer_tier_in(scope, id))
-    };
-    ChildActivity {
-        stamp: rows.child_stamp_in(scope, id),
-        job,
-        clock,
-        running,
+const INLINE_JOB_CAP: usize = 6;
+
+/// Running `JobKind::Subagent` child session IDs snapshotted once per stamp pass so descendant
+/// and transcript-ref loops stay `O(D + J)` instead of `O(D × J)`, with zero heap allocation
+/// for up to `INLINE_JOB_CAP` concurrent subagent jobs.
+enum RunningSubagentJobs<'a> {
+    Empty,
+    Inline([&'a str; INLINE_JOB_CAP], usize),
+    Set(HashSet<&'a str>),
+}
+
+impl<'a> RunningSubagentJobs<'a> {
+    fn collect(s: &'a App) -> Self {
+        let mut jobs = Self::Empty;
+        for j in s.running_jobs_untracked() {
+            if let opencode_kit::model::JobKind::Subagent { child_session_id, .. } = &j.kind {
+                jobs.insert(child_session_id.as_str());
+            }
+        }
+        jobs
+    }
+
+    fn insert(&mut self, id: &'a str) {
+        match self {
+            Self::Empty => {
+                let mut buf = [""; INLINE_JOB_CAP];
+                buf[0] = id;
+                *self = Self::Inline(buf, 1);
+            }
+            Self::Inline(buf, len) => {
+                if buf[..*len].contains(&id) {
+                    return;
+                }
+                if *len < INLINE_JOB_CAP {
+                    buf[*len] = id;
+                    *len += 1;
+                } else {
+                    let mut set = HashSet::with_capacity(INLINE_JOB_CAP * 2);
+                    set.extend(buf.iter().copied());
+                    set.insert(id);
+                    *self = Self::Set(set);
+                }
+            }
+            Self::Set(set) => {
+                set.insert(id);
+            }
+        }
+    }
+
+    #[inline]
+    fn contains(&self, id: &str) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Inline(buf, len) => buf[..*len].contains(&id),
+            Self::Set(set) => set.contains(id),
+        }
+    }
+}
+
+/// Hoisted per-pass state for per-child activity stamping across descendants and referenced IDs.
+pub(super) struct ChildActivityCtx<'a> {
+    rows: &'a crate::agent_rows::Live,
+    scope: &'a str,
+    running: &'a HashSet<String>,
+    jobs: RunningSubagentJobs<'a>,
+    clock: ClockContext,
+    polled_ms: Option<i64>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    ready: bool,
+}
+
+impl<'a> ChildActivityCtx<'a> {
+    /// Captures `AGENT_ROWS`, `s.running`, `polled_ms`, and running subagent job IDs once ahead
+    /// of a descendant or transcript-ref stamp loop.
+    pub(super) fn new(s: &'a App, scope: &'a str, clock: ClockContext) -> Self {
+        let rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
+        Self {
+            rows,
+            scope,
+            running: Tracked::untracked(&s.running),
+            jobs: RunningSubagentJobs::collect(s),
+            clock,
+            polled_ms: (clock.visible && clock.polled).then(|| rows.polled_ms()).flatten(),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            ready: crate::todos::split::ready_module(s).is_some(),
+        }
+    }
+
+    /// Computes per-child activity for subagent rows, gating `rows.polled_ms()` strictly on
+    /// `Rolling` or assistive mode and hashing only the width tier for `LiveText` timers.
+    #[inline]
+    pub(super) fn activity(&self, id: &str) -> ChildActivity {
+        let job = self.jobs.contains(id);
+        let running = job
+            || (!self.running.is_empty() && self.running.contains(id))
+            || self.rows.is_child_running_in(self.scope, id);
+        let clock = if !running || !self.clock.visible {
+            ChildClock::Off
+        } else if self.clock.polled {
+            ChildClock::Polled(self.polled_ms)
+        } else {
+            ChildClock::Tier(self.clock.timer, self.rows.child_timer_tier_in(self.scope, id))
+        };
+        ChildActivity {
+            stamp: self.rows.child_stamp_in(self.scope, id),
+            job,
+            clock,
+            running,
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            ready: self.ready,
+        }
+    }
+}
+
+fn collect_descendant_indices(
+    s: &App,
+    sessions: &[opencode_kit::model::SessionInfo],
+    shown: &str,
+    out: &mut Vec<usize>,
+) {
+    if sessions.len() >= crate::session_catalog::THRESHOLD
+        && s.kernel
+            .slots
+            .untracked(&crate::session_catalog::CATALOG)
+            .descendants_into(
+                &s.sessions,
+                shown,
+                crate::session_cost::sessions_catalog_epochs(s),
+                out,
+            )
+    {
+        return;
+    }
+    out.clear();
+    for (i, info) in sessions.iter().enumerate() {
+        if info.parent.is_some()
+            && info.id.as_str() != shown
+            && (info.parent.as_deref() == Some(shown) || s.descends(&info.id, shown))
+        {
+            out.push(i);
+        }
     }
 }
 
@@ -210,41 +329,38 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
             .position(|e| e.shown == shown && e.lineage.0 == lineage.0);
         let idx = match pos {
             Some(i) if entries[i].lineage == lineage => i,
-            existing => {
+            Some(i) => {
+                let e = &mut entries[i];
+                collect_descendant_indices(s, sessions, shown, &mut e.indices);
+                if e.indices.is_empty()
+                    || e.indices.capacity() > e.indices.len().saturating_mul(2).saturating_add(8)
+                {
+                    e.indices.shrink_to_fit();
+                }
+                e.lineage = lineage;
+                e.cached_key = None;
+                e.model_less.clear();
+                i
+            }
+            None => {
                 let mut indices = Vec::new();
-                for (i, info) in sessions.iter().enumerate() {
-                    if info.parent.is_some()
-                        && info.id.as_str() != shown
-                        && (info.parent.as_deref() == Some(shown) || s.descends(&info.id, shown))
-                    {
-                        indices.push(i);
-                    }
-                }
+                collect_descendant_indices(s, sessions, shown, &mut indices);
                 indices.shrink_to_fit();
-                if let Some(i) = existing {
-                    let e = &mut entries[i];
-                    e.lineage = lineage;
-                    e.indices = indices;
-                    e.cached_key = None;
-                    e.model_less.clear();
-                    i
-                } else {
-                    if entries.len() >= CAP {
-                        entries.pop_front();
-                    }
-                    entries.push_back(SubagentChildrenEntry {
-                        lineage,
-                        shown: shown.to_owned(),
-                        indices,
-                        cached_key: None,
-                        cached_scope: String::new(),
-                        cached_active: String::new(),
-                        cached_t_ver: (0, 0),
-                        model_less: Vec::new(),
-                        cached_stamp: 0,
-                    });
-                    entries.len() - 1
+                if entries.len() >= CAP {
+                    entries.pop_front();
                 }
+                entries.push_back(SubagentChildrenEntry {
+                    lineage,
+                    shown: shown.to_owned(),
+                    indices,
+                    cached_key: None,
+                    cached_scope: String::new(),
+                    cached_active: String::new(),
+                    cached_t_ver: (0, 0),
+                    model_less: Vec::new(),
+                    cached_stamp: 0,
+                });
+                entries.len() - 1
             }
         };
         let entry = &mut entries[idx];
@@ -253,7 +369,7 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
         }
         // Keep `s.settings` tracked read on cache hits.
         let tiles = s.settings.timeline_tiles();
-        let (clock, key, scope, active) = activity_key(s, shown, tiles);
+        let (clock, key, scope, active) = activity_key(s, shown, tiles, true);
         let cur_t_ver = if entry.model_less.is_empty() {
             (0, 0)
         } else {
@@ -275,11 +391,13 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
         }
         let t_ver = (Tracked::id(&s.transcripts), Tracked::version(&s.transcripts));
         entry.model_less.clear();
-        let mut h = FxHasher::default();
+        let act_ctx = ChildActivityCtx::new(s, scope, clock);
+        // Keep SipHash (`DefaultHasher`) for untrusted server/session strings (opencode#74213).
+        let mut h = DefaultHasher::new();
         entry.indices.len().hash(&mut h);
         for &i in &entry.indices {
             if let Some(info) = sessions.get(i) {
-                let act = child_activity(s, &info.id, clock);
+                let act = act_ctx.activity(&info.id);
                 if tiles {
                     // A child can acquire its model after its row first appears.
                     if let Some(m) = info.model.as_deref().filter(|m| !m.id.is_empty()) {

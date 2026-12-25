@@ -10,6 +10,7 @@ import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Cause, Clock, Data, Deferred, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
 import { Bus } from "../bus.js"
 import { Config } from "../config.js"
+import { LocationServiceMap } from "../location-service-map.js"
 import { SessionCompaction } from "../session/compaction.js"
 import { resolveModel } from "./optimize.js"
 
@@ -230,20 +231,26 @@ export const Plugin = define({
           "session.execution.interrupted",
           "session.archived",
           "session.deleted",
+          "session.moved",
         ],
       })
       .pipe(
         Stream.runForEach((event) =>
           Effect.gen(function* () {
             const sessionID = event.data.sessionID
-            if (event.type === "session.archived") {
-              outlived.delete(sessionID)
-              yield* FiberMap.remove(loops, sessionID)
-              return
+            // Plugin instances belong to a Location, and session.moved reaches both the source and the destination.
+            // The source stops its loop so the destination's instance, which the next request schedules, is the only
+            // one warming the session. The destination ignores it: a request may already be running there.
+            if (event.type === "session.moved") {
+              const destination = LocationServiceMap.canonical(event.data.location)
+              const self = LocationServiceMap.canonical(ctx.location)
+              if (destination.directory === self.directory && destination.workspaceID === self.workspaceID) return
             }
-            if (event.type === "session.deleted") {
+            if (event.type === "session.execution.failed") yield* FiberMap.remove(loops, sessionID)
+            if (event.type === "session.archived" || event.type === "session.deleted" || event.type === "session.moved") {
               outlived.delete(sessionID)
               yield* FiberMap.remove(loops, sessionID)
+              if (event.type === "session.archived") return
             }
             const request = running.get(sessionID)
             running.delete(sessionID)

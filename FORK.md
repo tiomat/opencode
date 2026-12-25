@@ -41,14 +41,18 @@ mobile touch dock, the PWA/service-worker fixes, the GUI presence reporter and t
 upstream's. The server-side presence endpoint, the TUI presence reporter and the core idle-compaction
 scheduler stay.
 
-- **Idle compaction and warming handoff.** Upstream also prepares idle summaries inside
-  `SessionCompaction` (`SessionCompaction.precompute`/`resume`, flag `idle_compaction`, 200k floor).
-  The fork adds the process-local presence-lease scheduler (`packages/core/src/session/idle-compaction.ts`),
-  the ephemeral `session.warming.handoff` event from the warming plugin, and lowers the fork's
-  `compaction.idle.min_tokens` floor to 100k. The TUI reports open tabs via
+- **Idle compaction and warming handoff.** Upstream removed its own idle compaction experiment
+  (`#74413`); the fork carries the whole feature on top of `dev`: idle summaries inside
+  `SessionCompaction` (`precompute`/`resume`, flag `idle_compaction`), cache TTL reporting in
+  `SessionUsage`/`aisdk`, and the process-local presence-lease scheduler
+  (`packages/core/src/session/idle-compaction.ts`). The fork also adds the ephemeral
+  `session.warming.handoff` event from the warming plugin and uses a 100k
+  `compaction.idle.min_tokens` floor. The TUI reports open tabs via
   `@opencode/client/solid`'s `createPresence`; the Rune web app does not report presence yet, so a
   session open only in Rune Web holds no lease. Returning user input cancels the handoff.
   Design: `specs/v2/idle-compaction.md`. Commit `feat(core): hand off warming to idle compaction`.
+  When merging `dev`, keep upstream's `EmptyResponse` retry and compaction fixes alongside the fork's
+  idle code in `compaction.ts`, `runner/llm.ts`, `runner/step.ts`, `runner/publish-stream-event.ts`.
 - **File links in the TUI.** A markdown link to a local file in a transcript used to fail with
   «Only http and https links can be opened in the browser». Now `[report.md](report.md)` opens the
   file in `$OPENCODE_FILE_APP` (default `Zed`), resolving relative paths against the session

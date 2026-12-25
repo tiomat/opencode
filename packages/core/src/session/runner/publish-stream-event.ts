@@ -82,6 +82,8 @@ export interface StepRecord {
   readonly reasoningReplayable: boolean
   /** The model started a tool call this attempt; a cut there is retried without a continuation nudge. */
   readonly toolInputStarted: boolean
+  /** The model produced non-whitespace text or at least one tool call in this step. */
+  readonly hasVisibleOutput: boolean
   readonly providerFailed: boolean
   /** The step's recorded assistant failure, if any. */
   readonly failure?: SessionError.Error
@@ -144,6 +146,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   let reasoningStarted = false
   let reasoningReplayable = true
   let toolInputStarted = false
+  let hasText = false
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
@@ -485,9 +488,11 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         LiveText.set(assistantMessageID, "")
         return
       case "text-delta":
+        if (event.text.trim() !== "") hasText = true
         yield* text.append(event.id, event.text, native(event.native))
         return
       case "text-end":
+        if (event.text !== undefined && event.text.trim() !== "") hasText = true
         yield* text.end(event.id, native(event.native), event.text)
         LiveText.clear(assistantMessageID)
         return
@@ -666,6 +671,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       reasoningStarted,
       reasoningReplayable,
       toolInputStarted,
+      hasVisibleOutput: hasText || tools.size > 0,
       providerFailed,
       failure: stepFailure,
       finish: stepSettlement,
