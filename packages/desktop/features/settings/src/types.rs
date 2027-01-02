@@ -10,19 +10,6 @@ use rune::{FontSmoothing, SmoothingSupport};
 
 pub use opencode_runtime::{DockPlacement, NotifyKind, NotifyKinds, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, step_zoom};
 
-/// Default, minimum, and maximum UI font size in px (`settings.v3` -> `appearance.fontSize`).
-pub const FONT_SIZE_DEFAULT: u16 = 14;
-pub const FONT_SIZE_MIN: u16 = 10;
-pub const FONT_SIZE_MAX: u16 = 24;
-
-/// Clamps a finite font size in px to safe bounds (`FONT_SIZE_MIN..=FONT_SIZE_MAX`).
-pub fn clamp_font_size(px: f64) -> u16 {
-    if !px.is_finite() {
-        return FONT_SIZE_DEFAULT;
-    }
-    px.round().clamp(f64::from(FONT_SIZE_MIN), f64::from(FONT_SIZE_MAX)) as u16
-}
-
 use crate::prefs::named_enum;
 
 named_enum! {
@@ -219,6 +206,43 @@ impl RendererOverride {
     }
 }
 
+/// Whether a window has settled on a hardware GPU capable of GPU-only text renderers such as
+/// [`TextRenderer::Slug`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HardwareGpu {
+    /// Probing, awaiting CPU-first handover, or recovering from GPU loss.
+    #[default]
+    Pending,
+    /// Actively presenting on a settled hardware GPU (`RendererKind::Gpu` + `RenderTier::HardwareGpu`).
+    Ready,
+    /// Pinned to CPU-only launch, permanent web `CpuCanvas`, or settled on a software tier.
+    Unavailable,
+}
+
+impl HardwareGpu {
+    /// Classifies a window's renderer state into hardware-GPU readiness.
+    pub fn classify(
+        active_renderer: rune::RendererKind,
+        render_tier: Option<rune::RenderTier>,
+        launch_cpu_only: bool,
+    ) -> Self {
+        if launch_cpu_only || opencode_ui::style::permanent_cpu_canvas() {
+            return Self::Unavailable;
+        }
+        match (active_renderer, render_tier) {
+            (rune::RendererKind::Gpu, Some(tier)) if tier.is_hardware() => Self::Ready,
+            (_, Some(tier)) if tier.is_software() => Self::Unavailable,
+            _ => Self::Pending,
+        }
+    }
+
+    /// Returns `true` only once the window is actively presenting on a settled hardware GPU.
+    #[inline]
+    pub const fn is_ready(self) -> bool {
+        matches!(self, Self::Ready)
+    }
+}
+
 /// A Text rendering choice, as saved (`textRenderer`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextRenderer {
@@ -321,11 +345,18 @@ impl TextRenderer {
         })
     }
 
-    /// Whether this machine draws it as named, and why not in a line.
-    pub fn support(self) -> SmoothingSupport {
+    /// Whether this window draws it as named, and why not in a line.
+    pub fn support(self, hardware_gpu: HardwareGpu) -> SmoothingSupport {
         match self.mode() {
             Some(FontSmoothing::ClearType) if !cfg!(target_os = "windows") => {
                 SmoothingSupport::No(opencode_i18n::t!("rune.textRendering.reason.windowsOnly"))
+            }
+            // `CpuPainter` leaves Rune's global outline-shader status untried (`MasksOnly`), so
+            // `FontSmoothing::Slug::support()` still reports `Yes` without a GPU. Gate Slug on a
+            // settled hardware GPU so it never emits non-degradable `NeedsGpu::SlugText` on
+            // `CpuPainter` or escalates `SoftwareDeferred` into a software GPU such as WARP.
+            Some(FontSmoothing::Slug) if !hardware_gpu.is_ready() => {
+                SmoothingSupport::No(opencode_i18n::t!("rune.textRendering.reason.hardwareGpu"))
             }
             Some(mode) => mode.support(),
             None => SmoothingSupport::No(""),
@@ -333,17 +364,94 @@ impl TextRenderer {
     }
 
     /// The next choice after this one that draws here, for the palette.
-    pub fn cycle(self) -> TextRenderer {
+    pub fn cycle(self, hardware_gpu: HardwareGpu) -> TextRenderer {
         let at = Self::ALL.iter().position(|r| *r == self).unwrap_or(0);
         (1..Self::ALL.len())
             .map(|i| Self::ALL[(at + i) % Self::ALL.len()])
-            .find(|r| !matches!(r.support(), SmoothingSupport::No(_)))
+            .find(|r| !matches!(r.support(hardware_gpu), SmoothingSupport::No(_)))
             .unwrap_or(self)
     }
 }
 
 /// The Terminal font knob's choices, which the setting picks (Desktop's default OpenMono at index 3, `opencode#64797`).
 pub const TERMINAL_FONTS: [&str; 4] = ["Commit Mono", "IBM Plex Mono", "SF Mono", "OpenMono"];
+
+/// Default built-in terminal font size in points/px.
+pub const DEFAULT_TERMINAL_FONT_SIZE: u8 = 14;
+pub const TERMINAL_FONT_SIZE_MIN: u8 = 10;
+pub const TERMINAL_FONT_SIZE_MAX: u8 = 22;
+
+/// Selectable built-in terminal font sizes: `(value, option_id, label)`.
+pub const TERMINAL_FONT_SIZES: &[(u8, &str, &str)] = &[
+    (10, "10", "10 px"),
+    (11, "11", "11 px"),
+    (12, "12", "12 px"),
+    (13, "13", "13 px"),
+    (14, "14", "14 px"),
+    (15, "15", "15 px"),
+    (16, "16", "16 px"),
+    (17, "17", "17 px"),
+    (18, "18", "18 px"),
+    (19, "19", "19 px"),
+    (20, "20", "20 px"),
+    (21, "21", "21 px"),
+    (22, "22", "22 px"),
+];
+
+/// Default built-in terminal line height as a percentage of the face's base cell height.
+pub const DEFAULT_TERMINAL_LINE_HEIGHT: u16 = 100;
+pub const TERMINAL_LINE_HEIGHT_MIN: u16 = 100;
+pub const TERMINAL_LINE_HEIGHT_MAX: u16 = 200;
+
+/// Selectable built-in terminal line height multipliers: `(percent, option_id, label)`.
+pub const TERMINAL_LINE_HEIGHTS: &[(u16, &str, &str)] = &[
+    (100, "100", "1.0×"),
+    (110, "110", "1.1×"),
+    (120, "120", "1.2×"),
+    (125, "125", "1.25×"),
+    (130, "130", "1.3×"),
+    (140, "140", "1.4×"),
+    (150, "150", "1.5×"),
+    (160, "160", "1.6×"),
+    (175, "175", "1.75×"),
+    (200, "200", "2.0×"),
+];
+
+/// Parses a stored `terminal.fontSize` JSON number, clamping to [`TERMINAL_FONT_SIZE_MIN`]..=[`TERMINAL_FONT_SIZE_MAX`].
+pub fn parse_terminal_font_size(value: Option<f64>) -> u8 {
+    value
+        .filter(|n| n.is_finite())
+        .map_or(DEFAULT_TERMINAL_FONT_SIZE, |n| {
+            n.round().clamp(f64::from(TERMINAL_FONT_SIZE_MIN), f64::from(TERMINAL_FONT_SIZE_MAX)) as u8
+        })
+}
+
+/// Parses a stored `terminal.lineHeight` multiplier (e.g. `1.5` -> `150`), clamping to `1.0..=2.0`.
+pub fn parse_terminal_line_height(value: Option<f64>) -> u16 {
+    value
+        .filter(|n| n.is_finite())
+        .map_or(DEFAULT_TERMINAL_LINE_HEIGHT, |n| {
+            (n * 100.0)
+                .round()
+                .clamp(f64::from(TERMINAL_LINE_HEIGHT_MIN), f64::from(TERMINAL_LINE_HEIGHT_MAX)) as u16
+        })
+}
+
+/// Option ID in [`TERMINAL_FONT_SIZES`] for `size`.
+pub fn terminal_font_size_id(size: u8) -> &'static str {
+    TERMINAL_FONT_SIZES
+        .iter()
+        .find(|(v, _, _)| *v == size)
+        .map_or("14", |(_, id, _)| *id)
+}
+
+/// Nearest option ID in [`TERMINAL_LINE_HEIGHTS`] for `pct`.
+pub fn terminal_line_height_id(pct: u16) -> &'static str {
+    TERMINAL_LINE_HEIGHTS
+        .iter()
+        .min_by_key(|(v, _, _)| v.abs_diff(pct))
+        .map_or("100", |(_, id, _)| *id)
+}
 
 /// A font a row offers: its name, and the family list behind Rune's sans or mono slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

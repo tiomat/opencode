@@ -5,9 +5,11 @@ export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 // Some providers (Alibaba DashScope) constrain generation by JSON Schema `pattern`
 // with full-match semantics, so a bare prefix pattern like "^ses" forces the value
-// to end right after the prefix. A template literal emits the anchored pattern
-// "^ses[\s\S]*?$", equivalent to a prefix check under both readings.
-export const startingWith = (prefix: string) => Schema.TemplateLiteral([prefix, Schema.String])
+// to end right after the prefix. An anchored pattern emits "^ses[\s\S]*?$",
+// equivalent to a prefix check under both readings, while keeping the plain
+// string type (TemplateLiteral would narrow generated client types).
+export const startingWith = (prefix: string) =>
+  Schema.String.check(Schema.isPattern(new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]*?$`, "u")))
 
 export const RelativePath = Schema.String.pipe(
   Schema.brand("RelativePath"),

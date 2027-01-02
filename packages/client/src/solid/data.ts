@@ -1076,9 +1076,11 @@ export function createData(config: CreateDataInput) {
           })
         return
       case "session.agent.selected": {
-        const previous = store.session.info[event.data.sessionID]?.agent
+        const previous = event.data.previous ?? store.session.info[event.data.sessionID]?.agent
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "agent", event.data.agent)
+        // The session already ran as this agent, so the server records no message.
+        if (event.data.previous === event.data.agent) return
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),
           type: "agent-switched",
@@ -2560,6 +2562,8 @@ export function createData(config: CreateDataInput) {
         invalidate(sessionID: string) {
           sync.invalidate(`session.message:${sessionID}`)
         },
+        /** Drop one session's loaded transcript, keeping its metadata; the next sync reloads its newest page. */
+        evict: evictSession,
       },
       permission: {
         list(sessionID: string) {

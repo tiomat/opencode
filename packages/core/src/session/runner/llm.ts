@@ -45,6 +45,7 @@ import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
+import { SessionSide } from "../side.js"
 
 const MAX_MEDIA_RECOVERIES = 4
 
@@ -66,6 +67,9 @@ const CONTINUE_AFTER_REASONING_CUT =
 
 const CONTINUE_AFTER_EMPTY_RESPONSE =
   "Your previous response had no visible output. Continue and produce a visible response."
+
+const CONTINUE_AFTER_RELOAD =
+  "The location reloaded while you were working. The user did not stop the turn or reject the tool use. Continue from where you left off without repeating completed work."
 
 const hasVisibleAssistantOutput = (message: SessionMessage.Assistant) =>
   message.content.some((part) => part.type === "tool" || (part.type === "text" && part.text.trim() !== ""))
@@ -228,20 +232,8 @@ const layer = Layer.effect(
                   Effect.gen(function* () {
                     yield* plugins.awaitActivation
                     const selected = yield* context.select(sessionID)
-                    const model = yield* context.resolveModel(selected.session, {
-                      kind: "compaction",
-                      agent: selected.agent.id,
-                    })
                     // Preview updates without admitting them after the already-delivered compaction marker.
-                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
-                    const loaded = {
-                      session: selected.session,
-                      agent: selected.agent,
-                      tools: selected.tools,
-                      model,
-                      initial: history.initial,
-                      messages: history.messages,
-                    }
+                    const { loaded } = yield* context.preview(selected, "compaction")
                     if (reason === "idle") {
                       if (!(yield* idleFresh(item, loaded))) return { status: "skipped" } as const
                       yield* bus.publish(SessionEvent.Compaction.Started, {
@@ -434,10 +426,10 @@ const layer = Layer.effect(
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
           model: loaded.model,
-          tools: loaded.tools,
           initial: loaded.initial,
           messages: loaded.messages,
           attachmentPaths: loaded.attachmentPaths,
+          ...(loaded.added ? { added: { tools: loaded.added, at: SessionSide.ownStart(loaded.messages) } } : {}),
         })
         const prepared = yield* context.request
           .primary({
@@ -445,6 +437,7 @@ const layer = Layer.effect(
             agent: loaded.agent.id,
             model: loaded.model,
             tools: loaded.tools,
+            added: loaded.added,
             system: transcript.system,
             messages: stepLimitReached
               ? [
@@ -456,6 +449,7 @@ const layer = Layer.effect(
                   ),
                 ]
               : transcript.messages,
+            messageSeqs: loaded.messageSeqs,
             webSocket: "session",
             inputTokens: estimate,
           })
@@ -477,8 +471,7 @@ const layer = Layer.effect(
             isLocationClosed: lifecycle.isClosed,
             interruption,
             stopReason,
-            // Flag off sees exactly the daemon ticket, as on dev.
-            handoffPrepared: () => pty.handoffPrepared() || (flags.current().full_codemode.enabled && handoff.active()),
+            handoffPrepared: () => pty.handoffPrepared() || handoff.active(),
             sessionID,
             assistantMessageID,
             agent: loaded.agent.id,
@@ -490,6 +483,7 @@ const layer = Layer.effect(
             },
             ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
             ...(stepLimitReached ? { lastStep: true } : {}),
+            hasBackgroundWork: (yield* SessionBackground.outstanding(jobs, store, sessionID)).length > 0,
             retryAttempt,
             retry: (cause, error, proposed) =>
               retry.decide({
@@ -531,12 +525,19 @@ const layer = Layer.effect(
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
             // The Session is about to go idle, which leaves the background summary time to finish.
-            if (!outcome.needsContinuation)
-              yield* compaction.precompute(
-                store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
-                { idle: outcome.cache },
-              )
+            if (!outcome.needsContinuation && loaded.model.compaction?.type !== "native")
+              // Reuse the warm runner history cache (evicted on drain exit) and keep attachmentPaths paired with it.
+              yield* compaction.precompute(context.refresh(loaded), { idle: outcome.cache })
             return outcome.needsContinuation
+          }),
+          Reloaded: Effect.fn("SessionRunner.continueReload")(function* () {
+            yield* bus.publish(SessionEvent.Synthetic, {
+              sessionID,
+              text: CONTINUE_AFTER_RELOAD,
+              description: "Continuing after reload",
+              metadata: { notice: "reload" },
+            })
+            return true
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
             retryAttempt = outcome.decision.attempt
@@ -692,7 +693,15 @@ const layer = Layer.effect(
     })
 
     return Service.of({
-      drain: (input) => drain(input).pipe(Effect.annotateSpans("session.id", input.sessionID)),
+      drain: (input) =>
+        drain(input).pipe(
+          // Stopping the Session stops its background summary too, which would otherwise keep retrying the provider.
+          Effect.onInterrupt(() =>
+            input.interruption?.() === "user" ? compaction.cancel(input.sessionID) : Effect.void,
+          ),
+          Effect.ensuring(SessionHistory.evict(db, input.sessionID)),
+          Effect.annotateSpans("session.id", input.sessionID),
+        ),
     })
   }),
 )

@@ -55,6 +55,7 @@ export const historyLaws = (input: {
     model: input.model,
     agent: { id: Agent.defaultID, info: Agent.Info.default(Agent.defaultID) },
     initial: [],
+    attachmentPaths: undefined,
     tools: { definitions: [], execute: () => Effect.die("idle compaction estimates without tools") },
   })
   if (estimate.measured + estimate.estimated < input.settings.idleMinTokens) return undefined

@@ -122,6 +122,75 @@ describe.concurrent("Snapshot", () => {
         }),
       ),
   )
+  testEffect(Layer.empty).live("replaces a SHA-1 store left behind for a SHA-256 project", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const project = path.join(tmp.path, "project")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(project)
+          await fs.writeFile(path.join(project, "tracked.txt"), "one\n")
+          await $`git init --object-format=sha256`.cwd(project).quiet()
+          await $`git add .`.cwd(project).quiet()
+          await $`git -c user.email=test@opencode.test -c user.name=Test commit --no-gpg-sign -m initial`
+            .cwd(project)
+            .quiet()
+          await $`git repack -a -d --write-midx`.cwd(project).quiet()
+        })
+        const capture = Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          return yield* snapshot.capture()
+        }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+        expect(yield* capture).toBeDefined()
+
+        // Replace the store with one as earlier versions created it: SHA-1, borrowing the project's objects.
+        const store = yield* snapshotDirectory(tmp.path)
+        yield* Effect.promise(async () => {
+          await fs.rm(store, { recursive: true, force: true })
+          await $`git init --bare -q --object-format=sha1 ${store}`.quiet()
+          await fs.writeFile(
+            path.join(store, "objects", "info", "alternates"),
+            path.join(project, ".git", "objects") + "\n",
+          )
+        })
+
+        expect(yield* capture).toBeDefined()
+        const format = yield* Effect.promise(() =>
+          $`git --git-dir ${store} rev-parse --show-object-format`.quiet().text(),
+        )
+        expect(format.trim()).toBe("sha256")
+      }),
+    ),
+  )
+
+  testEffect(Layer.empty).live("refreshes stale alternates when reusing an existing snapshot store", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const project = path.join(tmp.path, "project")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(project)
+          await fs.writeFile(path.join(project, "tracked.txt"), "one\n")
+          await initGit(project, true)
+        })
+        const capture = Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          return yield* snapshot.capture()
+        }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+        expect(yield* capture).toBeDefined()
+
+        const store = yield* snapshotDirectory(tmp.path)
+        const alternates = path.join(store, "objects", "info", "alternates")
+        const expected = yield* read(alternates)
+        yield* Effect.promise(async () => {
+          await fs.writeFile(alternates, path.join(tmp.path, "old-repo", ".git", "objects") + "\n")
+          await fs.writeFile(path.join(project, "added.txt"), "two\n")
+        })
+
+        expect(yield* capture).toBeDefined()
+        expect(yield* read(alternates)).toBe(expected)
+      }),
+    ),
+  )
+
   testEffect(Layer.empty).live("captures and restores Location-scoped changes", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use futures_util::StreamExt;
 use opencode_api::client::Client;
 use opencode_api::generated::{
-    AgentID, ExperimentalMcpAddInput, ExperimentalMcpAddInputConfig, LocationQueryInput, ModelRef, SessionID,
-    SessionInfo, SessionSwitchAgentInput, SessionSwitchModelInput,
+    AgentID, ExperimentalMcpAddInput, ExperimentalMcpAddInputConfig, ExperimentalMcpRemoveInput, LocationQueryInput,
+    ModelRef, SessionID, SessionInfo, SessionSwitchAgentInput, SessionSwitchModelInput,
 };
 use opencode_util::lock;
 use serde_json::{Map, Value, json};
@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::catalog::{Catalog, Catalogs};
 use crate::client::{check, event_type, subscribe};
-use crate::config_option::{Change, Selection, available_commands, config_options};
+use crate::config_option::{Change, Selection, available_commands, config_options, current_mode, mode_state};
 use crate::connection::{Connection, Responded};
 use crate::error::Failure;
 use crate::paths::fs_resolve;
@@ -86,7 +86,9 @@ pub struct Sessions {
     catalogs: Arc<Catalogs>,
     entries: Mutex<HashMap<String, Entry>>,
     // Outlives entries so re-attaching does not re-add servers.
-    mcp: Mutex<HashMap<String, McpState>>,
+    mcp: Mutex<HashMap<String, Arc<Mutex<McpState>>>>,
+    // Serializes MCP add and remove per normalized directory so a closing session cannot delete a newer session's server.
+    mcp_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     next_pending: AtomicU64,
     connected: watch::Receiver<bool>,
     scope: CancellationToken,
@@ -102,6 +104,7 @@ impl Sessions {
             catalogs,
             entries: Mutex::default(),
             mcp: Mutex::default(),
+            mcp_locks: Mutex::default(),
             next_pending: AtomicU64::new(0),
             connected,
             scope: scope.clone(),
@@ -183,10 +186,10 @@ impl Sessions {
             .filter(|(_, entry)| target.as_deref().is_none_or(|target| fs_resolve(&entry.attached.cwd) == target))
             .map(|(session_id, _)| session_id.clone())
             .collect();
-        let mut mcp = lock(&self.mcp);
+        let mcp = lock(&self.mcp);
         for session_id in matching {
-            if let Some(state) = mcp.get_mut(&session_id) {
-                state.registered.clear();
+            if let Some(state) = mcp.get(&session_id) {
+                lock(state).registered.clear();
             }
         }
     }
@@ -218,7 +221,7 @@ impl Sessions {
         cwd: &str,
         mcp_servers: &[Value],
         responded: Responded,
-    ) -> Result<(Arc<Attached>, Vec<Value>), Failure> {
+    ) -> Result<(Arc<Attached>, Vec<Value>, Value), Failure> {
         let mut connected = self.connected.clone();
         let _ = connected.wait_for(|connected| *connected).await;
         let current = self.catalogs.get(cwd).await?;
@@ -241,11 +244,13 @@ impl Sessions {
         if let Some(replaced) = replaced {
             replaced.scope.cancel();
         }
-        if let Err(error) = self.register_mcp(&attached, mcp_servers).await {
-            self.remove(&attached.id, &attached);
+        if let Err(error) = self.register_mcp(&attached, mcp_servers, true).await {
+            self.remove(&attached.id, &attached).await;
             return Err(error);
         }
-        let options = config_options(&current, &attached.selection());
+        let selection = attached.selection();
+        let options = config_options(&current, &selection);
+        let modes = mode_state(&current, &selection);
         let sessions = self.clone();
         let background = attached.clone();
         tokio::spawn(async move {
@@ -254,7 +259,7 @@ impl Sessions {
                 () = scope.cancelled() => {}
             }
         });
-        Ok((attached, options))
+        Ok((attached, options, modes))
     }
 
     // `changes` starts at the latest catalog, so a reload since `current` still pushes. One loop keeps
@@ -315,32 +320,82 @@ impl Sessions {
                 &json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
             );
         }
+        let mode = current_mode(next, &patched);
+        if mode != current_mode(previous, &selection) {
+            let _ = self.connection.session_update(
+                &attached.id,
+                &json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }),
+            );
+        }
         if next.commands != previous.commands {
             let _ = self.send_commands(&attached.id, next);
         }
     }
 
-    async fn register_mcp(&self, attached: &Attached, servers: &[Value]) -> Result<(), Failure> {
-        let additions: Vec<(String, Value)> = {
-            let mut mcp = lock(&self.mcp);
-            let state = mcp.entry(attached.id.clone()).or_default();
+    fn mcp_lock(&self, directory: &str) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.mcp_locks).entry(directory.to_owned()).or_default().clone()
+    }
+
+    /// With `replace`, `servers` is the session's full list: servers an earlier attach registered but this one
+    /// omits are removed.
+    async fn register_mcp(&self, attached: &Arc<Attached>, servers: &[Value], replace: bool) -> Result<(), Failure> {
+        if servers.is_empty() && !lock(&self.mcp).contains_key(&attached.id) {
+            return Ok(());
+        }
+        let gate = self.mcp_lock(&fs_resolve(&attached.cwd));
+        let _guard = gate.lock().await;
+        let state = {
+            let entries = lock(&self.entries);
+            if !entries.get(&attached.id).is_some_and(|entry| Arc::ptr_eq(&entry.attached, attached)) {
+                return Ok(());
+            }
+            lock(&self.mcp).entry(attached.id.clone()).or_default().clone()
+        };
+        let dropped: Vec<String> = {
+            let mut state = lock(&state);
+            let mut dropped = Vec::new();
+            if replace {
+                let names: Vec<&str> =
+                    servers.iter().filter_map(|server| server.get("name").and_then(Value::as_str)).collect();
+                let omitted: Vec<String> =
+                    state.servers.keys().filter(|name| !names.contains(&name.as_str())).cloned().collect();
+                for name in omitted {
+                    state.servers.remove(&name);
+                    if state.registered.remove(&name).is_some() {
+                        dropped.push(name);
+                    }
+                }
+            }
             for server in servers {
                 if let Some(name) = server.get("name").and_then(Value::as_str) {
                     state.servers.insert(name.to_owned(), mcp_config(server));
                 }
             }
+            dropped
+        };
+        self.remove_unused_mcp(&attached.cwd, dropped).await;
+        let attached_current =
+            lock(&self.entries).get(&attached.id).is_some_and(|entry| Arc::ptr_eq(&entry.attached, attached));
+        if !attached_current {
+            return Ok(());
+        }
+        let additions: Vec<(String, Value, Option<Value>)> = {
+            let mut state = lock(&state);
             let pending: Vec<(String, Value)> = state
                 .servers
                 .iter()
                 .filter(|(name, config)| state.registered.get(*name) != Some(*config))
                 .map(|(name, config)| (name.clone(), config.clone()))
                 .collect();
-            for (name, config) in &pending {
-                state.registered.insert(name.clone(), config.clone());
-            }
             pending
+                .into_iter()
+                .map(|(name, config)| {
+                    let previous = state.registered.insert(name.clone(), config.clone());
+                    (name, config, previous)
+                })
+                .collect()
         };
-        let results = futures_util::future::join_all(additions.into_iter().map(|(name, config)| {
+        let results = futures_util::future::join_all(additions.into_iter().map(|(name, config, previous)| {
             let client = self.client.clone();
             let cwd = attached.cwd.clone();
             // A spawned task finishes even when the caller stops waiting (TS: uninterruptible).
@@ -352,16 +407,20 @@ impl Sessions {
                         config: ExperimentalMcpAddInputConfig::Unknown(config),
                     })
                     .await;
-                (name, check(result))
+                (name, previous, check(result))
             })
         }))
         .await;
         let mut failure = None;
         for result in results {
-            let Ok((name, result)) = result else { continue };
+            let Ok((name, previous, result)) = result else { continue };
             if let Err(error) = result {
-                if let Some(state) = lock(&self.mcp).get_mut(&attached.id) {
-                    state.registered.remove(&name);
+                let mut state = lock(&state);
+                // A failed re-add leaves the earlier server registered, unless its Location shut down meanwhile.
+                if state.registered.remove(&name).is_some()
+                    && let Some(previous) = previous
+                {
+                    state.registered.insert(name, previous);
                 }
                 failure.get_or_insert(error);
             }
@@ -369,37 +428,89 @@ impl Sessions {
         failure.map_or(Ok(()), Err)
     }
 
+    // Servers are registered per directory, so keep one while another attached session there still registers it.
+    async fn unregister_mcp(&self, cwd: &str, state: Arc<Mutex<McpState>>) {
+        let gate = self.mcp_lock(&fs_resolve(cwd));
+        let _guard = gate.lock().await;
+        let candidates: Vec<String> = lock(&state).registered.keys().cloned().collect();
+        self.remove_unused_mcp(cwd, candidates).await;
+    }
+
+    // Callers hold the directory's MCP lock.
+    async fn remove_unused_mcp(&self, cwd: &str, candidates: Vec<String>) {
+        if candidates.is_empty() {
+            return;
+        }
+        let target = fs_resolve(cwd);
+        let peers: Vec<String> = lock(&self.entries)
+            .values()
+            .filter(|entry| fs_resolve(&entry.attached.cwd) == target)
+            .map(|entry| entry.attached.id.clone())
+            .collect();
+        let unused: Vec<String> = {
+            let mcp = lock(&self.mcp);
+            candidates
+                .into_iter()
+                .filter(|name| {
+                    !peers.iter().any(|id| mcp.get(id).is_some_and(|other| lock(other).registered.contains_key(name)))
+                })
+                .collect()
+        };
+        futures_util::future::join_all(unused.into_iter().map(|server| {
+            let client = self.client.clone();
+            let directory = cwd.to_owned();
+            async move {
+                let _ = client
+                    .experimental_mcp_remove(&ExperimentalMcpRemoveInput {
+                        server,
+                        location: Some(LocationQueryInput { directory: Some(directory) }),
+                    })
+                    .await;
+            }
+        }))
+        .await;
+    }
+
     /// Adds the session's MCP servers again after its Location was shut down, which drops them.
-    pub async fn restore_mcp(&self, attached: &Attached) -> Result<(), Failure> {
-        if lock(&self.mcp).contains_key(&attached.id) {
-            self.register_mcp(attached, &[]).await?;
+    pub async fn restore_mcp(&self, attached: &Arc<Attached>) -> Result<(), Failure> {
+        let needs_restore = lock(&self.mcp).get(&attached.id).is_some_and(|state| {
+            let state = lock(state);
+            state.servers.iter().any(|(name, config)| state.registered.get(name) != Some(config))
+        });
+        if needs_restore {
+            self.register_mcp(attached, &[], false).await?;
         }
         Ok(())
     }
 
-    fn remove(&self, session_id: &str, attached: &Arc<Attached>) {
+    async fn remove(&self, session_id: &str, attached: &Arc<Attached>) {
         let removed = {
             let mut entries = lock(&self.entries);
             match entries.get(session_id) {
-                Some(entry) if Arc::ptr_eq(&entry.attached, attached) => entries.remove(session_id),
+                Some(entry) if Arc::ptr_eq(&entry.attached, attached) => {
+                    let entry = entries.remove(session_id);
+                    let mcp = lock(&self.mcp).remove(session_id);
+                    entry.map(|entry| (entry, mcp))
+                }
                 _ => None,
             }
         };
-        if let Some(entry) = removed {
-            lock(&self.mcp).remove(session_id);
-            entry.scope.cancel();
+        let Some((entry, mcp)) = removed else { return };
+        entry.scope.cancel();
+        if let Some(mcp) = mcp {
+            self.unregister_mcp(&entry.attached.cwd, mcp).await;
         }
     }
 
-    pub fn detach(&self, session_id: &str) {
+    pub async fn detach(&self, session_id: &str) {
         let attached = lock(&self.entries).get(session_id).map(|entry| entry.attached.clone());
         if let Some(attached) = attached {
-            self.remove(session_id, &attached);
+            self.remove(session_id, &attached).await;
         }
     }
 
-    pub fn release(&self, attached: &Arc<Attached>) {
-        self.remove(&attached.id, attached);
+    pub async fn release(&self, attached: &Arc<Attached>) {
+        self.remove(&attached.id, attached).await;
     }
 
     pub fn require(&self, session_id: &str) -> Result<Arc<Attached>, Failure> {

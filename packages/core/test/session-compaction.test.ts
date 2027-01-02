@@ -1,6 +1,6 @@
-import { TestAI } from "@opencode/ai/testing"
+import { TestAI } from "../../ai/test/lib/testing"
 import { expect, test } from "bun:test"
-import { AIError, StreamEvent, Message, ToolDefinition, type LLMRequest } from "@opencode/ai/effect"
+import { AIError, StreamEvent, Message, ToolDefinition, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Google } from "@opencode/ai/providers/google"
 import { Database } from "@opencode/core/database/database"
@@ -48,10 +48,10 @@ import { asc, eq, inArray, sql } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
 
-let requests: LLMRequest[] = []
+let requests: TextRequest[] = []
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
-let reject: ((request: LLMRequest) => boolean) | undefined
+let reject: ((request: TextRequest) => boolean) | undefined
 const model = languageModel({
   id: "summary-model",
   provider: "test",
@@ -68,7 +68,7 @@ const cost = [
   },
 ]
 const client = TestAI.layer({
-  stream: (request: LLMRequest) => {
+  stream: (request: TextRequest) => {
     requests.push(request)
     if (reject?.(request)) {
       return Stream.fail(
@@ -403,6 +403,7 @@ it.effect("auto compaction estimates current content against the buffered prompt
         ],
         execute: () => Effect.die("unused"),
       },
+      attachmentPaths: undefined,
     })
     // An automatic compaction that is not due is skipped.
     const due = (context: SessionContext.Loaded, estimate?: SessionCompaction.Estimate) =>
@@ -485,9 +486,10 @@ it.effect("auto compaction estimates current content against the buffered prompt
       }),
     ).toBe(21)
 
+    const pdf = Buffer.from(`%PDF-1.4\n${"a".repeat(74_984)}\n%%EOF\n`).toString("base64")
     const media = [
       { type: "file", mime: "image/png", uri: `data:image/png;base64,${"a".repeat(100_000)}` },
-      { type: "file", mime: "application/pdf", uri: `data:application/pdf;base64,${"a".repeat(100_000)}` },
+      { type: "file", mime: "application/pdf", uri: `data:application/pdf;base64,${pdf}` },
     ] as const
     const messages = [
       { ...assistant, content: [{ ...tool, state: { status: "completed" as const, input: {}, content: media } }] },
@@ -497,7 +499,11 @@ it.effect("auto compaction estimates current content against the buffered prompt
       id: SessionMessage.ID.create(),
       type: "user",
       text: "",
-      files: media.map((file) => ({ mime: file.mime, data: "a".repeat(100_000), source: { type: "inline" } })),
+      files: media.map((file) => ({
+        mime: file.mime,
+        data: file.mime === "application/pdf" ? pdf : "a".repeat(100_000),
+        source: { type: "inline" },
+      })),
       time: { created: 0 },
     })
     expect(SessionCompaction.estimateContext({ ...grown, messages: [...messages, user] })).toBe(96_000)
@@ -590,6 +596,7 @@ const loaded = (session: Session.Info, messages: readonly SessionMessage.Info[])
   agent: { id: Agent.defaultID, info: Agent.Info.default(Agent.defaultID) },
   initial: [{ key: Instructions.Key.make("test/session"), text: "Session instructions" }],
   tools: { definitions: [], execute: () => Effect.die("Compaction must not execute tools") },
+  attachmentPaths: undefined,
 })
 
 /** Opens the compaction's message as the runner does when it delivers `/compact`, then compacts. */
@@ -1475,6 +1482,32 @@ it.effect("automatic compaction waits for a background summary still being writt
 
     expect(yield* Fiber.join(compacting)).toEqual({ status: "completed" })
     expect(requests).toHaveLength(1)
+  }).pipe(Effect.ensuring(Effect.sync(() => (beforeResponse = Effect.void)))),
+)
+
+it.effect("cancelling stops a background summary still being written", () =>
+  Effect.gen(function* () {
+    requests = []
+    const never = yield* Deferred.make<void>()
+    const started = yield* Deferred.make<void>()
+    let calls = 0
+    // Only the background summary hangs, as on a slow provider; the compaction after it answers at once.
+    beforeResponse = Effect.suspend(() =>
+      calls++ === 0 ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(never))) : Effect.void,
+    )
+    const compaction = yield* SessionCompaction.Service
+    const session = yield* insertSession(Session.ID.make("ses_precompute_cancel"))
+    const history = precomputeHistory()
+
+    yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+    yield* Deferred.await(started)
+    yield* compaction.cancel(session.id)
+
+    // Compaction no longer waits for the stopped summary and writes its own.
+    expect(yield* compaction.compact({ reason: "auto", context: loaded(session, history.due) })).toEqual({
+      status: "completed",
+    })
+    expect(calls).toBe(2)
   }).pipe(Effect.ensuring(Effect.sync(() => (beforeResponse = Effect.void)))),
 )
 

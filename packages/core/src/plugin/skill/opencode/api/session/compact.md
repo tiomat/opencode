@@ -12,4 +12,5 @@ Returns: `{ data: Session.Inbox.Compaction }`
 
 ## Types
 
-- `Session.Inbox.Compaction`: `{ id: string; sessionID: string; time: { created }; type: "compaction"; payload: unknown; delivery: "steer" | "queue" }`
+- `Session.Inbox.Compaction`: `{ id: string; sessionID: string; time: { created }; type: "compaction"; payload: Session.Inbox.CompactionPayload; delivery: "steer" | "queue" }`
+- `Session.Inbox.CompactionPayload`: `{ reason?: "manual" | "idle"; idle?: number; handoff?: number }`

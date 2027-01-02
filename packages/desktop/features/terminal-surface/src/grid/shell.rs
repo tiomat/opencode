@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_SMALL};
-use rune::{El, ImePurpose, TextStyle, col, el, spacer, text};
+use rune::{Direction, El, ImePurpose, TextStyle, col, el, spacer, text};
 use terminal::{ScrollbarSnapshot, TerminalSnapshot};
 
-use super::metrics::{cell_metrics_at, cell_tracking, terminal_font_style};
+use super::metrics::{cell_metrics_at, cell_tracking, scale_cell_height, terminal_font_style};
 use super::paint::{render_marks, render_preedit};
 use super::{PAD_X, PAD_Y, SCREEN_KEY, SCROLLBAR_W};
 use crate::{TerminalSurfaceHost, TerminalTab};
@@ -81,11 +81,12 @@ pub(super) fn compute_pane_layout(
     pane_size: (f32, f32),
     env_scale: f32,
 ) -> PaneLayout {
-    let (font_choice, style) = terminal_font_style(host.knobs());
+    let (font_choice, style) = terminal_font_style(host.knobs(), host.terminal_font_size());
     // ghostty-web's whole-device-pixel cell, the glyphs spaced one cell apart. `env_scale` is the
     // view's, at the app's zoom.
     let scale = env_scale;
     let (cell_w, cell_h) = cell_metrics_at(font_choice, style, scale);
+    let cell_h = scale_cell_height(cell_h, host.terminal_line_height(), scale);
     let style = style
         .tracking(cell_tracking(font_choice, style, scale))
         .lh(cell_h);
@@ -308,10 +309,15 @@ pub(super) fn finish_canvas_layer(
     mut canvas_layer: El,
 ) -> El {
     if let Some(((x, y), bar)) = quote {
+        let ui_dir = match opencode_i18n::direction() {
+            opencode_i18n::Direction::Ltr => Direction::Ltr,
+            opencode_i18n::Direction::Rtl => Direction::Rtl,
+        };
         canvas_layer = canvas_layer.child(
             el().key("terminal-quote")
                 .absolute(x, y)
                 .unmirrored()
+                .dir(ui_dir)
                 .paint_contained_self()
                 .child(bar),
         );

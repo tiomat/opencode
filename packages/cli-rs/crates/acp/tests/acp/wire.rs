@@ -346,6 +346,7 @@ pub struct State {
     pub cancelled_forms: Vec<Value>,
     pub replied_forms: Vec<Value>,
     pub mcp: Vec<Value>,
+    pub mcp_removed: Vec<Value>,
     /// Method and path of every request.
     pub requests: Vec<(String, String)>,
     /// Every request as `{ method, path, query, body }`.
@@ -358,6 +359,8 @@ pub struct State {
     pub providers: Vec<Value>,
     pub plugins: Vec<Value>,
     pub project_id: String,
+    /// The project root `/api/location` reports; defaults to the requested directory.
+    pub project_directory: Option<String>,
     /// Sessions `/api/session/active` lists as running.
     pub active: Vec<String>,
 }
@@ -479,10 +482,12 @@ impl Server {
             ("GET", ["api", "plugin"]) => catalog(&query, json!(self.state().plugins)),
             ("GET", ["api", "location"]) => {
                 let directory = query.get("location[directory]").cloned().unwrap_or_else(|| "/workspace".to_owned());
-                let project_id = self.state().project_id.clone();
+                let state = self.state();
+                let project_id = state.project_id.clone();
+                let project = state.project_directory.clone().unwrap_or_else(|| directory.clone());
                 json_response(
                     200,
-                    json!({ "directory": directory, "project": { "id": project_id, "directory": directory, "canonical": directory } }),
+                    json!({ "directory": directory, "project": { "id": project_id, "directory": project, "canonical": project } }),
                 )
             }
             ("GET", ["api", "session"]) => {
@@ -675,6 +680,13 @@ impl Server {
                     "name": name,
                     "directory": query.get("location[directory]"),
                     "config": body["config"],
+                }));
+                no_content()
+            }
+            ("DELETE", ["api", "experimental", "mcp", name]) => {
+                self.state().mcp_removed.push(json!({
+                    "name": name,
+                    "directory": query.get("location[directory]"),
                 }));
                 no_content()
             }

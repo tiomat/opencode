@@ -1,4 +1,7 @@
 import { describe, expect } from "bun:test"
+import { AmazonBedrock } from "@opencode/ai/providers/amazon-bedrock"
+import { anthropic } from "@opencode/ai/providers/anthropic"
+import { openai } from "@opencode/ai/providers/openai"
 import type { SessionContext } from "@opencode/plugin/effect/session"
 import { Document, Info } from "@opencode/schema/config"
 import { Event, ID, type Payload } from "@opencode/schema/event"
@@ -8,6 +11,7 @@ import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
+import { ModelResolver } from "@opencode/core/model-resolver"
 import { WarmingPlugin } from "@opencode/core/plugin/warming"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
@@ -56,9 +60,19 @@ const run = Effect.fnUntraced(function* (
   cache?: Provider.Cache,
   usage: ReadonlyArray<typeof hit> = [],
   ping = Duration.zero,
+  language: ModelResolver.Resolved["model"] = anthropic().model("test-model"),
+  offset?: { millis: number },
 ) {
   const warms: number[] = []
   const handoffs: Array<{ sent: number; immediate: boolean }> = []
+  const base = yield* Effect.service(Clock.Clock)
+  const clock: Clock.Clock = {
+    ...base,
+    currentTimeMillisUnsafe: () => base.currentTimeMillisUnsafe() + (offset?.millis ?? 0),
+    currentTimeMillis: base.currentTimeMillis.pipe(Effect.map((now) => now + (offset?.millis ?? 0))),
+    currentTimeNanosUnsafe: () => base.currentTimeNanosUnsafe() + BigInt(offset?.millis ?? 0) * 1_000_000n,
+    currentTimeNanos: base.currentTimeNanos.pipe(Effect.map((now) => now + BigInt(offset?.millis ?? 0) * 1_000_000n)),
+  }
   const archived = yield* Ref.make<DateTime.Utc | undefined>(undefined)
   const events = yield* Queue.unbounded<
     | SessionEvent.Execution.Succeeded
@@ -103,6 +117,7 @@ const run = Effect.fnUntraced(function* (
   ).pipe(
     Effect.provide(
       Layer.mergeAll(
+        Layer.succeed(Clock.Clock, clock),
         Config.testLayer([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })]),
         Layer.mock(Bus.Service, {
           publish: (definition, data) =>
@@ -114,12 +129,25 @@ const run = Effect.fnUntraced(function* (
               return Effect.succeed({ id: ID.create(), type: definition.type, data } as Payload<typeof definition>)
             }),
         }),
+        Layer.mock(ModelResolver.Service, {
+          resolveModel: (selected) =>
+            Effect.succeed({
+              model: language,
+              ref: Model.Ref.make({ id: selected.id, providerID: selected.providerID }),
+              capabilities: selected.capabilities,
+              cost: selected.cost,
+              limit: selected.limit,
+              cache: selected.settings?.cache,
+            }),
+        }),
       ),
     ),
   )
   const hook = (name: string, overrides: Partial<SessionContext> = {}) => {
     const callback = hooks.get(name)
-    return callback ? callback({ ...context, ...overrides }) : Effect.die(`warming plugin did not register a ${name} hook`)
+    return callback
+      ? callback({ ...context, ...overrides }).pipe(Effect.provideService(Clock.Clock, clock))
+      : Effect.die(`warming plugin did not register a ${name} hook`)
   }
   const durable = { aggregateID: sessionID, seq: Event.Seq.make(0), version: Event.Version.make(1) }
   const emit = (event: Effect.Effect<void>) => event.pipe(Effect.andThen(Effect.yieldNow))
@@ -238,6 +266,56 @@ describe("WarmingPlugin interval", () => {
       expect(warming.warms).toEqual([2, 4])
     }),
   )
+
+  it.effect("skips implicit-cache models with an automatic interval", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [], Duration.zero, openai().model("gpt-test"))
+      yield* warming.turn
+      for (const minutes of [4, 8, 12]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+
+  it.effect("warms implicit-cache models with an explicit interval", () =>
+    Effect.gen(function* () {
+      const warming = yield* run({ interval: "10 minutes" }, undefined, [], Duration.zero, openai().model("gpt-test"))
+      yield* warming.turn
+      for (const minutes of [10, 20]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([10, 20])
+    }),
+  )
+
+  it.effect("skips non-Claude Converse models without explicit caching", () =>
+    Effect.gen(function* () {
+      const converse = AmazonBedrock.model("amazon.nova-lite-v1:0", { apiKey: "fixture" })
+      const warming = yield* run(true, undefined, [], Duration.zero, converse)
+      yield* warming.turn
+      for (const minutes of [4, 8]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+
+  it.effect("warms supported Claude Converse models without declared tool targets", () =>
+    Effect.gen(function* () {
+      const converse: ModelResolver.Resolved["model"] = {
+        ...AmazonBedrock.model("us.anthropic.claude-sonnet-4-5-20250929-v1:0", { apiKey: "fixture" }),
+        capabilities: { cache: { explicit: { targets: ["system", "messages"] } } },
+      }
+      const warming = yield* run(true, undefined, [], Duration.zero, converse)
+      yield* warming.turn
+      for (const minutes of [4, 8]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4, 8])
+    }),
+  )
+
+  it.effect("uses the shortest capability TTL for automatic warming", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [], Duration.zero, anthropic().model("claude-haiku-4-5"))
+      yield* warming.turn
+      for (const minutes of [4, 4.5, 9]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4.5, 9])
+    }),
+  )
 })
 
 describe("WarmingPlugin cache miss", () => {
@@ -323,6 +401,17 @@ describe("WarmingPlugin timing", () => {
       yield* warming.end
       for (const minutes of [9, 9.25]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([4.75, 9.25])
+    }),
+  )
+
+  it.effect("skips a late ping after the cache expires during sleep", () =>
+    Effect.gen(function* () {
+      const offset = { millis: 0 }
+      const warming = yield* run(true, { ttl: "5m" }, [], Duration.zero, anthropic().model("test-model"), offset)
+      yield* warming.turn
+      offset.millis = 10 * 60_000
+      yield* warming.at(4.5)
+      expect(warming.warms).toEqual([])
     }),
   )
 

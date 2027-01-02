@@ -3,7 +3,7 @@ import { createStore } from "solid-js/store"
 import { TextAttributes, ScrollBoxRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import type { ModelRef, SessionInfo } from "@opencode/client"
-import { useRoute, useRouteData } from "../../../context/route"
+import { useRoute } from "../../../context/route"
 import { useData } from "../../../context/data"
 import { useClient } from "../../../context/client"
 import { useTheme } from "../../../context/theme"
@@ -30,7 +30,6 @@ const subagentTabMoney = new Intl.NumberFormat("en-US", { style: "currency", cur
 
 export function SubagentsTab(props: { sessionID: string }) {
   const renderer = useRenderer()
-  const route = useRouteData("session")
   const data = useData()
   const client = useClient()
   const theme = useTheme()
@@ -64,7 +63,7 @@ export function SubagentsTab(props: { sessionID: string }) {
           model: session.model ? modelLabel(session.model, data.location.model.list(session.location)) : undefined,
           status: data.session.status(session.id),
           jobs: ownedJobs(jobs, session.id, (id) => data.session.get(id)?.parentID).map((job) => job.id),
-          current: session.id === route.sessionID,
+          current: session.id === props.sessionID,
           prefix,
         }
       },
@@ -90,10 +89,10 @@ export function SubagentsTab(props: { sessionID: string }) {
       return
     }
     const list = entries()
-    if (selectedSessionID !== route.sessionID && list.length > 0) {
+    if (selectedSessionID !== props.sessionID && list.length > 0) {
       const currentIdx = list.findIndex((e) => e.current)
       const next = currentIdx >= 0 ? currentIdx : 0
-      selectedSessionID = route.sessionID
+      selectedSessionID = props.sessionID
       setStore("selected", next)
       const scrollCurrentIntoView = () => scrollToIndex(next, true)
       scrollCurrentIntoView()

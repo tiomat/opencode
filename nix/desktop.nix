@@ -12,12 +12,14 @@
   cacert,
   patchelf,
   makeBinaryWrapper,
+  linkFarm,
   copyDesktopItems,
   makeDesktopItem,
   darwin,
   cctools,
   alsa-lib,
   at-spi2-core,
+  aws-lc,
   cairo,
   cups,
   dbus,
@@ -412,9 +414,13 @@ rustPlatform.buildRustPackage (finalAttrs: {
     darwin.autoSignDarwinBinariesHook
     # zig's ghostty-vt step shells out to libtool.
     cctools.libtool
+    # Ghostty's libsystem_override.sh also needs nmedit. Keep stdenv's ar, nm and ranlib on PATH.
+    (linkFarm "ghostty-nmedit" {
+      "bin/nmedit" = lib.getExe' cctools "nmedit";
+    })
   ];
 
-  buildInputs = [ sqlite zstd ] ++ lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
+  buildInputs = [ aws-lc sqlite zstd ] ++ lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
 
   desktopItems = lib.optional stdenv.hostPlatform.isLinux (makeDesktopItem {
     name = "ai.opencode.desktop";

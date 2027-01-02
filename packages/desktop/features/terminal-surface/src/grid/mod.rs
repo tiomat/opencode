@@ -15,11 +15,12 @@ use std::sync::Arc;
 
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
-use rune::{Cursor, Cx, El, PointerButton, RetainedRegion, el, row};
+use rune::{Cursor, Cx, Direction, El, PointerButton, RetainedRegion, el, row};
 use terminal::{ScrollbarSnapshot, TerminalSnapshot};
 
 pub use self::metrics::{
-    cell_metrics, cell_metrics_at, cell_tracking, set_custom_font, terminal_font_style,
+    cell_metrics, cell_metrics_at, cell_tracking, scale_cell_height, set_custom_font,
+    terminal_font_style,
 };
 use self::paint::{hovered_link_state, render_cursor, render_hovered_links};
 pub(crate) use self::pointer::poll_edge_scroll;
@@ -382,6 +383,7 @@ fn prepare_viewport(
         .clip_soft(0.0);
     let outer_base = row()
         .key(VIEWPORT_KEY)
+        .dir(Direction::Ltr)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
